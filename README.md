@@ -21,9 +21,20 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 
 - macOS 14 Sonoma or later
 - A TV (or other device) with DLNA / UPnP AV "media renderer" support, on the same network
-- Xcode command-line tools to build (`xcode-select --install`)
+- Apple Silicon or Intel Mac
 
-## Build and run
+## Download
+
+1. Get **TVMirror-x.y.z.zip** from the [latest release](https://github.com/prathameshkarambelkar/tvmirror/releases/latest), unzip it, and move **TVMirror** to Applications.
+2. Open it. The app isn't notarized by Apple, so the first time macOS says it "cannot verify" the developer. Click **Done**, then go to **System Settings › Privacy & Security**, scroll down, and click **Open Anyway** next to TVMirror.
+
+   Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/TVMirror.app`
+
+The command-line tool is a separate download (`tvmirror-cli-x.y.z.zip`).
+
+## Build from source
+
+Needs Xcode command-line tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/prathameshkarambelkar/tvmirror.git
