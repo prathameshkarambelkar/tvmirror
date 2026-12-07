@@ -1,0 +1,105 @@
+# TVMirror
+
+Mirror your Mac's screen, or a single window, to a smart TV over Wi-Fi, with sound.
+
+Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play media from the network" feature built into many TVs. TVMirror uses that: it captures your screen, encodes it on the Mac's hardware video encoder, and streams it to the TV. No dongle, nothing to install on the TV, and no ffmpeg.
+
+## Features
+
+- **Finds TVs automatically** on your network (DLNA / UPnP media renderers).
+- **Mirror the whole screen or one window.** To show a browser tab, pick the browser's window.
+- **Sound on the TV.** Captures the Mac's own audio, no extra driver needed. Can be turned off.
+- **Fills the TV.** Crops a 16:10 Mac screen to 16:9 so full-screen video has no extra bars (optional).
+- **720p or 1080p, 30 or 60 fps**, three quality presets.
+- **Low-latency mode.** Hardware H.264 in low-latency mode, no B-frames, short keyframe interval, and stream tricks that start playback in about 4 seconds instead of about 15.
+- **Menu bar control.** Start and stop from the menu bar. Quitting tells the TV to stop.
+- **Command-line tool** (`tvmirror-cli`) for scripts and power users.
+
+## Requirements
+
+- macOS 14 Sonoma or later
+- A TV (or other device) with DLNA / UPnP AV "media renderer" support, on the same network
+- Xcode command-line tools to build (`xcode-select --install`)
+
+## Build and run
+
+```bash
+git clone https://github.com/<you>/tvmirror.git
+cd tvmirror
+./scripts/build-app.sh
+open dist/TVMirror.app
+```
+
+On first launch, macOS asks for two permissions:
+
+1. **Local Network.** Click **Allow**, so the app can find your TV.
+2. **Screen & System Audio Recording.** Turn on **TVMirror** in System Settings › Privacy & Security, then reopen the app.
+
+> Every rebuild is a new ad-hoc signature, so macOS may ask for Screen Recording again after you rebuild.
+
+## Using it
+
+1. Pick your TV. Click ↻ if it isn't listed yet; some TVs answer slowly.
+2. Choose **Screen** or **Window**.
+3. Set sound and quality, then click **Start Mirroring**.
+
+The TV shows the picture a couple of seconds after the Mac. Sound travels in the same stream, so picture and sound stay in sync on the TV.
+
+### Command line
+
+```bash
+dist/tvmirror-cli --list                          # TVs, displays and windows
+dist/tvmirror-cli                                 # mirror the main screen to the first TV
+dist/tvmirror-cli --window Safari --no-audio      # one window, no sound
+dist/tvmirror-cli --res 720p --mbps 6 --fit       # lighter stream, whole screen with bars
+dist/tvmirror-cli --stop                          # tell the TV to stop
+```
+
+Run `tvmirror-cli --help` for every option. The terminal app you run it from needs Screen Recording permission.
+
+## How it works
+
+```
+ScreenCaptureKit ──► VideoToolbox H.264 ──┐
+  (screen/window)    (hardware, low delay) ├─► MPEG-TS muxer ─► HTTP server ─► TV
+  (system audio) ──► AudioToolbox AAC ─────┘                        ▲
+                                                                     │
+               SSDP discovery + UPnP AVTransport "play this URL" ───┘
+```
+
+- **Steady clock.** Video frames and audio packets come from one clock, so they can't drift apart. A still screen repeats its last frame, so the TV never runs dry.
+- **"Endless file" trick.** Many TV players buffer a few MB, hang up, and expect to resume like a normal file. TVMirror presents the live stream as a huge seekable file: resume requests rejoin the live stream at the next keyframe, and checks at the "end of the file" get a valid tail so the player starts at once.
+- **No backlog.** A slow viewer skips ahead to the next keyframe instead of falling further behind.
+
+Code layout:
+
+| Path | What's there |
+| --- | --- |
+| `Sources/MirrorCore/Discovery.swift` | SSDP search and device descriptions |
+| `Sources/MirrorCore/RendererControl.swift` | UPnP AVTransport SOAP calls |
+| `Sources/MirrorCore/ScreenCapture.swift` | ScreenCaptureKit capture, sources, audio ring buffer |
+| `Sources/MirrorCore/VideoEncoder.swift` | VideoToolbox H.264 → Annex B |
+| `Sources/MirrorCore/AudioEncoder.swift` | AudioToolbox AAC → ADTS |
+| `Sources/MirrorCore/TSMuxer.swift` | MPEG-TS muxer |
+| `Sources/MirrorCore/StreamServer.swift` | HTTP server with the seekable-file behaviour |
+| `Sources/MirrorCore/MirrorSession.swift` | Ties it all together |
+| `Sources/TVMirror/` | SwiftUI app |
+| `Sources/tvmirror-cli/` | Command-line tool |
+
+## Limitations
+
+- **Protected video shows black.** Streaming services such as Prime Video and Netflix block screen capture of their video on purpose (DRM). This affects every screen recorder. Use the TV's own app or an HDMI cable for those.
+- **There's some delay**, usually 1–3 seconds, mostly from the TV's own buffering, which no sender can switch off. Fine for films and slides, not for games.
+- **Miracast "screen mirroring" modes** on TVs need Wi-Fi Direct, which macOS doesn't offer. TVMirror uses DLNA instead.
+- Tested mainly on an MStar-based "Smart TV" with a GStreamer player. Other DLNA TVs should work; reports are welcome.
+
+## Troubleshooting
+
+- **No TV found:** make sure the TV is on, isn't in a cast or screen-mirroring input mode, and is on the same network. Check that Local Network access is allowed for TVMirror in System Settings › Privacy & Security.
+- **Black picture or no capture:** check Screen Recording permission, then reopen the app.
+- **Stutters:** choose a lower quality or 720p, or turn off Low latency.
+- The log (the ☰ button in the window) shows what the TV is requesting.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
