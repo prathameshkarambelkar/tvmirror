@@ -12,7 +12,7 @@ struct TVMirrorApp: App {
                 .environmentObject(model)
                 .onAppear { delegate.model = model }
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 460, height: 780)
 
         MenuBarExtra {
             MenuBarContent().environmentObject(model)

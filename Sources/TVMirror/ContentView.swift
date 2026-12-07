@@ -18,7 +18,7 @@ struct ContentView: View {
 
             footer
         }
-        .frame(minWidth: 420, idealWidth: 440, minHeight: 600)
+        .frame(minWidth: 420, minHeight: 560)
         .task { await model.refreshAll() }
         .sheet(isPresented: $showLog) { LogView().environmentObject(model) }
     }
