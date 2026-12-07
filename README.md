@@ -1,3 +1,5 @@
+<p align="center"><img src="Resources/AppIcon.png" width="128" alt="TVMirror icon"></p>
+
 # TVMirror
 
 Mirror your Mac's screen, or a single window, to a smart TV over Wi-Fi, with sound.
