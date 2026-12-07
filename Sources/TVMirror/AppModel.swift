@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
     @Published var selectedDisplay: String?
     @Published var selectedWindow: String?
     @Published var canCapture = true
+    @Published var captureError: String?
 
     @Published var audio: Bool { didSet { defaults.set(audio, forKey: "audio") } }
     @Published var fill: Bool { didSet { defaults.set(fill, forKey: "fill") } }
@@ -67,6 +68,7 @@ final class AppModel: ObservableObject {
         fps = defaults.integer(forKey: "fps")
         quality = Quality(rawValue: defaults.string(forKey: "quality") ?? "") ?? .high
         Log.handler = { line in
+            NSLog("TVMirror: %@", line)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.log.append(line)
@@ -111,6 +113,7 @@ final class AppModel: ObservableObject {
         do {
             let s = try await CaptureSource.available()
             canCapture = true
+            captureError = nil
             displays = s.displays
             windows = s.windows
             if selectedDisplay == nil || !displays.contains(where: { $0.id == selectedDisplay }) {
@@ -121,6 +124,8 @@ final class AppModel: ObservableObject {
             }
         } catch {
             canCapture = false
+            captureError = error.localizedDescription
+            Log.write("Screen capture unavailable: \(error.localizedDescription) (preflight: \(CGPreflightScreenCaptureAccess()))")
             // Adds TVMirror to the Screen Recording list (and prompts once).
             if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         }
