@@ -14,6 +14,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/TVMirror" "$APP/Contents/MacOS/TVMirror"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/tvmirror-cli" dist/tvmirror-cli
 
 codesign --force --sign - --identifier io.github.tvmirror \
