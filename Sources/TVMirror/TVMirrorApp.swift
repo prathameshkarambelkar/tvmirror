@@ -11,6 +11,7 @@ struct TVMirrorApp: App {
             ContentView()
                 .environmentObject(model)
                 .onAppear { delegate.model = model }
+                .background(WindowOpenerBridge(delegate: delegate))
         }
         .defaultSize(width: 460, height: 780)
 
@@ -51,6 +52,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 
+    var openMainWindow: (() -> Void)?
+
+    /// Clicking the Dock icon (or opening the app again) brings the window back.
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { showMainWindow() }
+        return true
+    }
+
+    func showMainWindow() {
+        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "TVMirror" }) {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindow?()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     /// Tell the TV to stop before quitting, so it isn't left on a frozen frame.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
@@ -59,5 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+}
+
+/// Hands SwiftUI's openWindow action to the app delegate, which has no environment.
+private struct WindowOpenerBridge: View {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear.onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
     }
 }
