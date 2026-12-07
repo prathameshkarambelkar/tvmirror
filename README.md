@@ -26,7 +26,7 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 ## Build and run
 
 ```bash
-git clone https://github.com/<you>/tvmirror.git
+git clone https://github.com/prathameshkarambelkar/tvmirror.git
 cd tvmirror
 ./scripts/build-app.sh
 open dist/TVMirror.app
