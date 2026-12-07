@@ -56,10 +56,16 @@ struct ContentView: View {
             .labelsHidden()
 
             if !model.canCapture {
-                Label("Allow TVMirror under System Settings › Privacy & Security › Screen & System Audio Recording, then reopen the app.",
-                      systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                    .font(.callout)
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("TVMirror needs Screen & System Audio Recording permission. Turn it on in System Settings, then relaunch.",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .font(.callout)
+                    HStack {
+                        Button("Open Settings") { model.openPrivacySettings() }
+                        Button("Relaunch") { model.relaunch() }
+                    }
+                }
             } else if model.sourceMode == .screen {
                 if model.displays.count > 1 {
                     Picker("Display", selection: $model.selectedDisplay) {

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 import CoreGraphics
 import MirrorCore
 
@@ -120,7 +121,23 @@ final class AppModel: ObservableObject {
             }
         } catch {
             canCapture = false
+            // Adds TVMirror to the Screen Recording list (and prompts once).
+            if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         }
+    }
+
+    func openPrivacySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+
+    /// Screen Recording permission only applies after the app restarts.
+    func relaunch() {
+        let path = Bundle.main.bundleURL.path
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 1; open \"$0\"", path]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 
     // MARK: - Mirroring
