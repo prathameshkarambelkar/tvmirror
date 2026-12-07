@@ -56,16 +56,7 @@ struct ContentView: View {
             .labelsHidden()
 
             if !model.canCapture {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("TVMirror needs Screen & System Audio Recording permission. Turn it on in System Settings, then relaunch.",
-                          systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                        .font(.callout)
-                    HStack {
-                        Button("Open Settings") { model.openPrivacySettings() }
-                        Button("Relaunch") { model.relaunch() }
-                    }
-                }
+                PermissionHelp()
             } else if model.sourceMode == .screen {
                 if model.displays.count > 1 {
                     Picker("Display", selection: $model.selectedDisplay) {
@@ -191,5 +182,77 @@ struct LogView: View {
             .padding()
         }
         .frame(width: 520, height: 360)
+    }
+}
+
+/// Shown when screen capture isn't allowed: a 3-step guide with an app icon
+/// the user can drag straight into System Settings' Screen Recording list.
+struct PermissionHelp: View {
+    @EnvironmentObject var model: AppModel
+    private let appURL = Bundle.main.bundleURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("TVMirror needs permission to record the screen.", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(.callout.weight(.semibold))
+
+            step(1) {
+                HStack {
+                    Text("Open Screen & System Audio Recording settings")
+                    Spacer()
+                    Button("Open Settings") { model.openPrivacySettings() }
+                }
+            }
+            step(2) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Drag this icon into the list, then switch it on:")
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: appURL.path))
+                            .resizable()
+                            .frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("TVMirror").font(.headline)
+                            Text("Drag me").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "hand.draw").foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                        .foregroundStyle(.secondary))
+                    .contentShape(Rectangle())
+                    .onDrag { NSItemProvider(object: appURL as NSURL) }
+                    .help("Drag into System Settings › Privacy & Security › Screen & System Audio Recording")
+                    if appURL.pathExtension != "app" {
+                        Text("Running outside an app bundle: build with scripts/build-app.sh first.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
+            step(3) {
+                HStack {
+                    Text("Relaunch TVMirror so the permission takes effect")
+                    Spacer()
+                    Button("Relaunch") { model.relaunch() }
+                }
+            }
+            if let err = model.captureError {
+                Text("Details: \(err)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func step<C: View>(_ n: Int, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(n)")
+                .font(.caption.weight(.bold))
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(.tint.opacity(0.2)))
+            content().font(.callout)
+        }
     }
 }
