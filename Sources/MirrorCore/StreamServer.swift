@@ -215,11 +215,11 @@ public final class StreamServer: @unchecked Sendable {
 
         if method == "HEAD" { respond(conn, h, close: true); return }
 
-        if let (s, e) = range, s > Self.fakeSize / 2 {
-            // The player is looking for the stream's duration at the "end of the file".
+        if let (s, e) = range, s >= Self.fakeSize - 1024 * 1024 * 1024 {
+            // The player is reading the "end of the file" to find the duration.
             let n = Int(min(e - s + 1, Int64(TSMuxer.packetSize * 2000)))
             var body = Data(capacity: n)
-            while body.count < n { body.append(TSMuxer.nullPacket) }
+            while body.count < n { body.append(TSMuxer.endOfFile) }
             respond(conn, h, body: body.prefix(n), close: true)
             return
         }

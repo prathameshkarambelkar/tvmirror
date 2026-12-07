@@ -16,6 +16,16 @@ public final class TSMuxer {
         return Data(p)
     }()
 
+    /// What the "end of the file" looks like: tables plus a tiny video access
+    /// unit with PCR and PTS four hours in. A player hunting for the stream's
+    /// duration finds it on its first read instead of scanning backwards
+    /// through megabytes of data (which delays the start by ~10 s).
+    public static let endOfFile: Data = {
+        let m = TSMuxer(ptsDelayMs: 0)
+        let aud = Data([0, 0, 0, 1, 0x09, 0xF0])
+        return m.video(aud, pts: 4 * 3600 * 90_000, keyframe: true)
+    }()
+
     private var continuity: [UInt16: UInt8] = [:]
     private var lastTablesAt: UInt64?
     /// How far presentation runs ahead of the clock (PCR), in 90 kHz ticks.
