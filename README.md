@@ -33,9 +33,9 @@ open dist/TVMirror.app
 On first launch, macOS asks for two permissions:
 
 1. **Local Network.** Click **Allow**, so the app can find your TV.
-2. **Screen & System Audio Recording.** Turn on **TVMirror** in System Settings › Privacy & Security, then reopen the app.
+2. **Screen & System Audio Recording.** Click **Open Settings** in the app, turn on **TVMirror**, then click **Relaunch**.
 
-> Every rebuild is a new ad-hoc signature, so macOS may ask for Screen Recording again after you rebuild.
+The build script signs the app with a fixed identity, so the permission survives rebuilds. If you granted permission to an older build, remove that TVMirror entry with **–** and add it again.
 
 ## Using it
 
