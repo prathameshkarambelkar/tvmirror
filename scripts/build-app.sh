@@ -1,5 +1,7 @@
 #!/bin/bash
-# Build TVMirror.app (release) into dist/. Ad-hoc signed: fine for your own Mac.
+# Build TVMirror.app (release) into dist/.
+# Ad-hoc signed, but with a fixed designated requirement (the bundle id), so
+# macOS keeps the Screen Recording permission across rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,5 +16,6 @@ cp "$BIN/TVMirror" "$APP/Contents/MacOS/TVMirror"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp "$BIN/tvmirror-cli" dist/tvmirror-cli
 
-codesign --force --deep --sign - "$APP"
+codesign --force --sign - --identifier io.github.tvmirror \
+    -r='designated => identifier "io.github.tvmirror"' "$APP"
 echo "Built $APP and dist/tvmirror-cli"
