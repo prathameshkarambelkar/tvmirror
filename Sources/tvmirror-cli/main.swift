@@ -51,7 +51,7 @@ if list {
     if tvs.isEmpty { print("  none found") }
     if let sources {
         print("\nDisplays:"); sources.displays.enumerated().forEach { print("  \($0 + 1). \($1.title) \($1.detail)") }
-        print("\nWindows:"); sources.windows.forEach { print("  \($0.detail.isEmpty ? "" : $0.detail + " — ")\($0.title)") }
+        print("\nWindows:"); sources.windows.forEach { print("  \($0.label)") }
     } else {
         print("\n(Can't list screens: grant Screen Recording permission.)")
     }
