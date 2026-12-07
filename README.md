@@ -25,7 +25,7 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 
 ## Download
 
-1. Get **TVMirror-x.y.z.zip** from the [latest release](https://github.com/prathameshkarambelkar/tvmirror/releases/latest), unzip it, and move **TVMirror** to Applications.
+1. Get **TVMirror-x.y.z.dmg** from the [latest release](https://github.com/prathameshkarambelkar/tvmirror/releases/latest), open it, and drag **TVMirror** onto **Applications**. (A `.zip` of the app is there too.)
 2. Open it. The app isn't notarized by Apple, so the first time macOS says it "cannot verify" the developer. Click **Done**, then go to **System Settings › Privacy & Security**, scroll down, and click **Open Anyway** next to TVMirror.
 
    Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/TVMirror.app`
