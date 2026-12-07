@@ -72,13 +72,15 @@ Run `tvmirror-cli --help` for every option. The terminal app you run it from nee
 
 ## How it works
 
-```
-ScreenCaptureKit ──► VideoToolbox H.264 ──┐
-  (screen/window)    (hardware, low delay) ├─► MPEG-TS muxer ─► HTTP server ─► TV
-  (system audio) ──► AudioToolbox AAC ─────┘                        ▲
-                                                                     │
-               SSDP discovery + UPnP AVTransport "play this URL" ───┘
-```
+<p align="center"><img src="docs/how-it-works.svg" width="680" alt="How TVMirror works: the Mac grabs the screen and sound, shrinks them, packs them into one stream and serves it from a tiny web server; a remote-control part finds the TV and tells it to play that link."></p>
+
+In short, the Mac turns your screen into a live video, hosts it like a tiny website, and tells the TV "play this link".
+
+1. **Grab.** ScreenCaptureKit hands over the screen (or one window) 30 or 60 times a second, plus the Mac's sound.
+2. **Shrink.** The Mac's hardware encoder compresses the picture (H.264, VideoToolbox) and sound (AAC, AudioToolbox).
+3. **Pack.** Both go into one MPEG-TS stream, the format TV broadcasts use.
+4. **Serve.** A small HTTP server on the Mac offers that stream at a link.
+5. **Remote control.** SSDP finds the TV on the network, and a UPnP AVTransport call tells it to play the link. The TV's own player then pulls the video from the Mac.
 
 - **Steady clock.** Video frames and audio packets come from one clock, so they can't drift apart. A still screen repeats its last frame, so the TV never runs dry.
 - **"Endless file" trick.** Many TV players buffer a few MB, hang up, and expect to resume like a normal file. TVMirror presents the live stream as a huge seekable file: resume requests rejoin the live stream at the next keyframe, and checks at the "end of the file" get a valid tail so the player starts at once.

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="410" viewBox="0 0 680 410" role="img">
+  <title>How TVMirror works</title>
+  <desc>The Mac grabs the screen and sound, shrinks them with the hardware encoder, packs them into one stream and serves it from a tiny web server. A remote-control part finds the TV and tells it to play the link; the TV then pulls the video over Wi-Fi.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .th { font-size: 14px; font-weight: 600; }
+    .ts { font-size: 12px; }
+    .label { fill: #5F5E5A; }
+    .title { fill: #2C2C2A; }
+    .frame { fill: none; stroke: #888780; }
+    .arr { fill: none; stroke: #5F5E5A; stroke-width: 1.5; }
+    .purple rect { fill: #EEEDFE; stroke: #534AB7; } .purple .th { fill: #3C3489; } .purple .ts { fill: #534AB7; }
+    .teal rect { fill: #E1F5EE; stroke: #0F6E56; } .teal .th { fill: #085041; } .teal .ts { fill: #0F6E56; }
+    .gray rect { fill: #F1EFE8; stroke: #5F5E5A; } .gray .th { fill: #444441; } .gray .ts { fill: #5F5E5A; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="680" height="410" rx="16" fill="#FFFFFF"/>
+  <rect class="frame" x="30" y="30" width="440" height="356" rx="16" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="th title" x="50" y="54">Your Mac</text>
+
+  <g class="purple">
+    <rect x="50" y="70" width="220" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="160" y="93" text-anchor="middle">1. Grab screen + sound</text>
+    <text class="ts" x="160" y="112" text-anchor="middle">30 or 60 pictures a second</text>
+  </g>
+  <g class="purple">
+    <rect x="50" y="150" width="220" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="160" y="173" text-anchor="middle">2. Shrink it</text>
+    <text class="ts" x="160" y="192" text-anchor="middle">Mac's hardware encoder</text>
+  </g>
+  <g class="purple">
+    <rect x="50" y="230" width="220" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="160" y="253" text-anchor="middle">3. Pack into one stream</text>
+    <text class="ts" x="160" y="272" text-anchor="middle">Picture + sound together</text>
+  </g>
+  <g class="purple">
+    <rect x="50" y="310" width="220" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="160" y="333" text-anchor="middle">4. Tiny web server</text>
+    <text class="ts" x="160" y="352" text-anchor="middle">Pretends it's a huge file</text>
+  </g>
+  <line class="arr" x1="160" y1="126" x2="160" y2="148" marker-end="url(#arrow)"/>
+  <line class="arr" x1="160" y1="206" x2="160" y2="228" marker-end="url(#arrow)"/>
+  <line class="arr" x1="160" y1="286" x2="160" y2="308" marker-end="url(#arrow)"/>
+
+  <g class="teal">
+    <rect x="290" y="70" width="165" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="372" y="93" text-anchor="middle">Remote control</text>
+    <text class="ts" x="372" y="112" text-anchor="middle">Finds TV, sends link</text>
+  </g>
+  <path class="arr" d="M455 98 L570 98 L570 306" marker-end="url(#arrow)"/>
+  <text class="ts label" x="515" y="88" text-anchor="middle">"play this link"</text>
+
+  <line class="arr" x1="270" y1="338" x2="498" y2="338" marker-end="url(#arrow)"/>
+  <text class="ts label" x="385" y="328" text-anchor="middle">video + sound over Wi-Fi</text>
+
+  <g class="gray">
+    <rect x="500" y="310" width="140" height="56" rx="8" stroke-width="1"/>
+    <text class="th" x="570" y="333" text-anchor="middle">Smart TV</text>
+    <text class="ts" x="570" y="352" text-anchor="middle">Plays it as video</text>
+  </g>
+</svg>
