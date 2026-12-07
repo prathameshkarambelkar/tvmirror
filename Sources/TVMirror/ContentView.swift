@@ -70,15 +70,18 @@ struct ContentView: View {
                     Picker("Window", selection: $model.selectedWindow) {
                         if model.windows.isEmpty { Text("No windows").tag(String?.none) }
                         ForEach(model.windows) { w in
-                            Text(w.detail.isEmpty ? w.title : "\(w.detail) — \(w.title)")
-                                .lineLimit(1).tag(Optional(w.id))
+                            Text(w.label).lineLimit(1).tag(Optional(w.id))
                         }
                     }
                     Button { Task { await model.refreshSources() } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless)
                         .help("Refresh the window list")
                 }
-                Text("To mirror a browser tab, pick its window; the TV shows whichever tab is open.")
+                if model.currentSource?.visibility == .hidden {
+                    Text("This window is minimized. The TV shows black until you restore it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("To mirror a browser tab, pick its window; the TV shows whichever tab is open. If the app opens a new window (e.g. full-screen video), the mirror follows it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Toggle("Show mouse pointer", isOn: $model.showCursor)
@@ -134,6 +137,10 @@ struct ContentView: View {
                     }
                 }
                 Spacer()
+                if model.tvNotWatching {
+                    Button("Send to TV Again") { model.resendToTV() }
+                        .controlSize(.small)
+                }
                 Button { showLog = true } label: { Image(systemName: "text.alignleft") }
                     .buttonStyle(.borderless)
                     .help("Show log")

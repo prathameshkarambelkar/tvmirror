@@ -32,6 +32,9 @@ struct MenuBarContent: View {
         Divider()
         Button(model.phase == .running ? "Stop Mirroring" : "Start Mirroring") { model.toggle() }
             .disabled(!(model.canStart || model.phase == .running))
+        if model.phase == .running {
+            Button("Send to TV Again") { model.resendToTV() }
+        }
         Button("Show TVMirror") {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)

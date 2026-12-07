@@ -34,7 +34,9 @@ final class AppModel: ObservableObject {
 
     @Published var displays: [CaptureSource] = []
     @Published var windows: [CaptureSource] = []
-    @Published var sourceMode: SourceMode = .screen
+    @Published var sourceMode: SourceMode = .screen {
+        didSet { if sourceMode == .window, phase == .idle { Task { await refreshSources() } } }
+    }
     @Published var selectedDisplay: String?
     @Published var selectedWindow: String?
     @Published var canCapture = true
@@ -51,6 +53,9 @@ final class AppModel: ObservableObject {
     @Published var phase: Phase = .idle
     @Published var status = "Ready"
     @Published var stats: MirrorStats?
+    /// The TV stopped reading the stream while mirroring (remote, input change, dropped Wi-Fi).
+    var tvNotWatching: Bool { phase == .running && (stats?.secondsWithoutViewer ?? 0) > 8 }
+    private var mirroringStatus = ""
     @Published var log: [String] = []
 
     private var session: MirrorSession?
@@ -67,6 +72,14 @@ final class AppModel: ObservableObject {
         resolution = Resolution(rawValue: defaults.string(forKey: "res") ?? "") ?? .p1080
         fps = defaults.integer(forKey: "fps")
         quality = Quality(rawValue: defaults.string(forKey: "quality") ?? "") ?? .high
+        // Windows come and go while the app is in the background: refresh when it comes back.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.phase == .idle, self.canCapture else { return }
+                await self.refreshSources()
+            }
+        }
         Log.handler = { line in
             NSLog("TVMirror: %@", line)
             Task { @MainActor [weak self] in
@@ -165,8 +178,8 @@ final class AppModel: ObservableObject {
         let session = MirrorSession(lowLatency: lowLatency)
         session.onError = { [weak self] e in
             Task { @MainActor in
-                self?.status = "Capture stopped: \(e.localizedDescription)"
-                self?.stop()
+                guard let self, self.session === session else { return }
+                self.stop(status: "Mirroring stopped: \(e.localizedDescription)")
             }
         }
         self.session = session
@@ -175,29 +188,51 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 try await session.start(on: tv, options: o)
+                // Stopped (quit, capture error) while starting: don't come back to life.
+                guard self.session === session, phase == .starting else { await session.stop(); return }
+                if let found = session.renderer, found.id != tv.id {
+                    // The TV restarted and answers on a new address; remember that.
+                    tvs = tvs.map { $0.name == tv.name ? found : $0 }
+                    selectedTV = found.id
+                }
                 phase = .running
-                status = "Mirroring \(source.title) to \(tv.name)"
+                mirroringStatus = "Mirroring \(source.title) to \(session.renderer?.name ?? tv.name)"
+                status = mirroringStatus
                 startStats()
             } catch {
-                await session.stop()
+                guard self.session === session else { return }
                 self.session = nil
                 phase = .idle
-                status = error.localizedDescription
+                status = error is CancellationError ? "Ready" : error.localizedDescription
+                await refreshSources()
             }
         }
     }
 
-    func stop() {
+    /// Ask the TV to play the stream again.
+    func resendToTV() {
+        guard phase == .running, let session else { return }
+        status = "Sending to the TV again…"
+        Task {
+            let ok = await session.resendToTV()
+            if self.session === session, phase == .running {
+                status = ok ? mirroringStatus : "The TV didn't respond. Is it on?"
+            }
+        }
+    }
+
+    func stop(status final: String = "Ready") {
         guard let session, phase == .running || phase == .starting else { return }
         phase = .stopping
         status = "Stopping…"
         statsTimer?.invalidate(); statsTimer = nil
         Task {
             await session.stop()
-            self.session = nil
+            if self.session === session { self.session = nil }
             stats = nil
             phase = .idle
-            status = "Ready"
+            status = final
+            await refreshSources()
         }
     }
 
@@ -211,8 +246,17 @@ final class AppModel: ObservableObject {
     private func startStats() {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let s = self.session?.stats() else { return }
+                guard let self, self.phase == .running, let s = self.session?.stats() else { return }
                 self.stats = s
+                if s.waitingForPicture || s.sourceHidden {
+                    self.status = s.waitingForPicture
+                        ? "Waiting for a picture. If the window is minimized, restore it."
+                        : "The window is minimized or hidden. Restore it to update the TV."
+                } else if self.tvNotWatching {
+                    self.status = "The TV isn't playing the stream."
+                } else if self.status != "Sending to the TV again…" {
+                    self.status = self.mirroringStatus
+                }
             }
         }
     }
