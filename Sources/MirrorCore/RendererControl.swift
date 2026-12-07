@@ -39,8 +39,10 @@ public struct RendererControl: Sendable {
         return text
     }
 
-    /// Point the TV at `media` and start playback.
-    public func play(_ media: URL, title: String) async {
+    /// Point the TV at `media` and start playback. False if the TV didn't accept the stream
+    /// (it's off, or it restarted and now listens on a different port).
+    @discardableResult
+    public func play(_ media: URL, title: String) async -> Bool {
         await call("Stop")
         let meta = """
         <DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" \
@@ -50,10 +52,12 @@ public struct RendererControl: Sendable {
         <res protocolInfo="\(Self.protocolInfo)">\(XML.escape(media.absoluteString))</res></item></DIDL-Lite>
         """
         // Some TVs only answer SetAVTransportURI after probing the stream.
-        await call("SetAVTransportURI",
+        let accepted = await call("SetAVTransportURI",
                    "<CurrentURI>\(XML.escape(media.absoluteString))</CurrentURI>"
                    + "<CurrentURIMetaData>\(XML.escape(meta))</CurrentURIMetaData>", timeout: 20)
+        guard accepted != nil else { return false }
         await call("Play", "<Speed>1</Speed>", timeout: 20)
+        return true
     }
 
     public func stop() async { await call("Stop", timeout: 3) }

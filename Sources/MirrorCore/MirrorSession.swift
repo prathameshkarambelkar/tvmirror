@@ -22,6 +22,12 @@ public struct MirrorStats: Sendable {
     public var viewers = 0
     public var megabitsPerSecond = 0.0
     public var framesPerSecond = 0.0
+    /// No picture has arrived yet (e.g. the window is minimized); the TV gets black meanwhile.
+    public var waitingForPicture = false
+    /// The mirrored window is minimized or hidden; the TV keeps its last picture.
+    public var sourceHidden = false
+    /// How long the TV hasn't been reading the stream (0 while it is).
+    public var secondsWithoutViewer = 0.0
 }
 
 /// Capture -> H.264/AAC -> MPEG-TS -> HTTP, and the TV told to play it.
@@ -39,14 +45,20 @@ public final class MirrorSession: @unchecked Sendable {
     private var videoTimer: DispatchSourceTimer?
     private var audioThread: Thread?
     private let running = Atomic(false)
+    private let stopped = Atomic(false)
     private var t0: UInt64 = 0
     private let framesEncoded = Atomic(0)
+    private var placeholder: CVPixelBuffer?
 
     private var statsAt = DispatchTime.now()
     private var statsBytes: Int64 = 0
     private var statsFrames = 0
+    private var lastViewerAt = DispatchTime.now()
 
     public private(set) var url: URL?
+    /// The TV being played to. Can differ from the one passed to `start` if the TV
+    /// restarted and had to be found again.
+    public private(set) var renderer: Renderer?
     public var onError: ((Error) -> Void)?
 
     public init(lowLatency: Bool = true) {
@@ -59,59 +71,114 @@ public final class MirrorSession: @unchecked Sendable {
         guard let ip = localIPAddress(towards: renderer.host) else {
             throw ScreenCapture.error("Can't reach the TV at \(renderer.host). Is it on the same network?")
         }
+        do {
+            let ring = o.audio ? AudioRing() : nil
+            self.ring = ring
+            let capture = ScreenCapture(audioRing: ring)
+            capture.onError = { [weak self] e in self?.onError?(e) }
+            self.capture = capture
+            try await capture.start(o.source, width: o.width, height: o.height, fps: o.fps,
+                                    fill: o.fillScreen, showCursor: o.showCursor)
+            try checkNotStopped()
 
-        let ring = o.audio ? AudioRing() : nil
-        self.ring = ring
-        let capture = ScreenCapture(audioRing: ring)
-        capture.onError = { [weak self] e in self?.onError?(e) }
-        try await capture.start(o.source, width: o.width, height: o.height, fps: o.fps,
-                                fill: o.fillScreen, showCursor: o.showCursor)
-        self.capture = capture
-
-        let video = try H264Encoder(
-            width: o.width, height: o.height, fps: o.fps, bitrate: o.videoBitrate,
-            keyframeSeconds: o.lowLatency ? 1 : 2
-        ) { [weak self] data, pts, key in
-            guard let self else { return }
-            self.muxQueue.async {
-                let ts = self.muxer.video(data, pts: pts, keyframe: key)
-                self.server.broadcast(ts, keyframe: key)
+            let video = try H264Encoder(
+                width: o.width, height: o.height, fps: o.fps, bitrate: o.videoBitrate,
+                keyframeSeconds: o.lowLatency ? 1 : 2
+            ) { [weak self] data, pts, key in
+                guard let self else { return }
+                self.muxQueue.async {
+                    let ts = self.muxer.video(data, pts: pts, keyframe: key)
+                    self.server.broadcast(ts, keyframe: key)
+                }
             }
+            Log.debug("encoder low-latency rate control: \(video.lowLatencyMode)")
+            self.video = video
+            placeholder = Self.blackFrame(width: o.width, height: o.height)
+            // Always send an audio track (silent when sound is off): some TVs won't start without one.
+            aac = try AACEncoder()
+
+            server.onViewerJoined = { [weak video] in video?.requestKeyframe() }
+            try await server.start(preferredPort: o.port)
+            try checkNotStopped()
+            if o.lowLatency { server.setPadding(bitsPerSecond: max(o.videoBitrate * 2, 16_000_000)) }
+
+            t0 = DispatchTime.now().uptimeNanoseconds
+            running.value = true
+            startVideoClock(fps: o.fps)
+            startAudioClock()
+
+            let url = URL(string: "http://\(ip):\(server.port)\(StreamServer.path)?s=\(Int(Date().timeIntervalSince1970))")!
+            self.url = url
+            Log.write("Serving \(url.absoluteString)")
+            self.renderer = renderer
+            guard tellTV else { return }
+            try await playOnTV(renderer, url: url)
+            try checkNotStopped()
+            lastViewerAt = DispatchTime.now()
+        } catch {
+            await teardown()
+            throw error
         }
-        Log.debug("encoder low-latency rate control: \(video.lowLatencyMode)")
-        self.video = video
-        // Always send an audio track (silent when sound is off): some TVs won't start without one.
-        aac = try AACEncoder()
+    }
 
-        server.onViewerJoined = { [weak video] in video?.requestKeyframe() }
-        try await server.start(preferredPort: o.port)
-        if o.lowLatency { server.setPadding(bitsPerSecond: max(o.videoBitrate * 2, 16_000_000)) }
+    /// Tell the TV to play the stream. If it doesn't answer, it may have restarted on a
+    /// new port: look for it again by name (or address) and try once more.
+    private func playOnTV(_ tv: Renderer, url: URL) async throws {
+        if await RendererControl(tv).play(url, title: "Mac screen") {
+            control = RendererControl(tv)
+            Log.write("Playing on \(tv.name)")
+            return
+        }
+        try checkNotStopped()
+        Log.write("\(tv.name) didn't accept the stream; searching for it again")
+        let found = await Discovery.find(timeout: 3)
+        if let again = found.first(where: { $0.name == tv.name && $0.id != tv.id })
+            ?? found.first(where: { $0.host == tv.host && $0.id != tv.id }),
+           await RendererControl(again).play(url, title: "Mac screen") {
+            control = RendererControl(again)
+            renderer = again
+            Log.write("Playing on \(again.name) (found again at \(again.location.host ?? "?"):\(again.location.port ?? 0))")
+            return
+        }
+        throw ScreenCapture.error("\(tv.name) didn't respond. Make sure it's on and not in a screen-mirroring "
+                                  + "or cast input, then try again.")
+    }
 
-        t0 = DispatchTime.now().uptimeNanoseconds
-        running.value = true
-        startVideoClock(fps: o.fps)
-        startAudioClock()
-
-        let url = URL(string: "http://\(ip):\(server.port)\(StreamServer.path)?s=\(Int(Date().timeIntervalSince1970))")!
-        self.url = url
-        Log.write("Serving \(url.absoluteString)")
-        guard tellTV else { return }
-        let control = RendererControl(renderer)
-        self.control = control
-        await control.play(url, title: "Mac screen")
-        Log.write("Playing on \(renderer.name)")
+    /// Ask the TV to start playing the stream again (after it was stopped with its remote,
+    /// switched input, or dropped the connection).
+    @discardableResult
+    public func resendToTV() async -> Bool {
+        guard running.value, let url, let renderer else { return false }
+        do {
+            try await playOnTV(renderer, url: url)
+            lastViewerAt = DispatchTime.now()
+            return true
+        } catch {
+            Log.write(error.localizedDescription)
+            return false
+        }
     }
 
     public func stop() async {
-        guard running.value else { return }
+        guard !stopped.value else { return }
+        stopped.value = true
+        await control?.stop()
+        await teardown()
+        Log.write("Stopped")
+    }
+
+    private func checkNotStopped() throws {
+        if stopped.value { throw CancellationError() }
+    }
+
+    /// Release everything that was started, however far `start` got. Safe to call twice.
+    private func teardown() async {
         running.value = false
         videoTimer?.cancel(); videoTimer = nil
-        await control?.stop()
         await capture?.stop()
         server.stop()
         video?.invalidate()
-        capture = nil; video = nil; aac = nil
-        Log.write("Stopped")
+        capture = nil; video = nil; aac = nil; control = nil
     }
 
     public func stats() -> MirrorStats {
@@ -124,8 +191,29 @@ public final class MirrorSession: @unchecked Sendable {
             s.megabitsPerSecond = Double(bytes - statsBytes) * 8 / dt / 1e6
             s.framesPerSecond = Double(frames - statsFrames) / dt
         }
+        if s.viewers > 0 { lastViewerAt = now }
+        s.secondsWithoutViewer = Double(now.uptimeNanoseconds - lastViewerAt.uptimeNanoseconds) / 1e9
+        s.waitingForPicture = !(capture?.hasPicture ?? true)
+        s.sourceHidden = capture?.sourceHidden ?? false
         statsAt = now; statsBytes = bytes; statsFrames = frames
         return s
+    }
+
+    /// A black NV12 frame (video range: Y=16, CbCr=128), sent until the first real picture.
+    static func blackFrame(width: Int, height: Int) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                  attrs, &pb) == kCVReturnSuccess, let pb else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        for (plane, value) in [(0, UInt8(16)), (1, UInt8(128))] {
+            if let base = CVPixelBufferGetBaseAddressOfPlane(pb, plane) {
+                memset(base, Int32(value), CVPixelBufferGetBytesPerRowOfPlane(pb, plane)
+                       * CVPixelBufferGetHeightOfPlane(pb, plane))
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        return pb
     }
 
     private func ticks90k(_ ns: UInt64) -> UInt64 { (ns - t0) * 9 / 100_000 }
@@ -136,7 +224,9 @@ public final class MirrorSession: @unchecked Sendable {
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: videoQueue)
         t.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps), leeway: .milliseconds(1))
         t.setEventHandler { [weak self] in
-            guard let self, self.running.value, let pb = self.capture?.latestFrame() else { return }
+            // Until the first picture arrives (e.g. a minimized window), send black so the TV keeps playing.
+            guard let self, self.running.value,
+                  let pb = self.capture?.latestFrame() ?? self.placeholder else { return }
             self.video?.encode(pb, pts90k: self.ticks90k(DispatchTime.now().uptimeNanoseconds))
             self.framesEncoded.value += 1
         }
