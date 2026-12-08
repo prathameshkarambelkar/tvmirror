@@ -13,16 +13,19 @@ public final class H264Encoder: @unchecked Sendable {
     private let output: Output
     public private(set) var lowLatencyMode = false
 
+    /// `compatible`: Main profile without the low-latency encoder, which older TVs decode
+    /// more reliably than the default Constrained High profile.
     public init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeSeconds: Double,
-                output: @escaping Output) throws {
+                compatible: Bool = false, output: @escaping Output) throws {
         self.output = output
         var s: VTCompressionSession?
-        let lowLatency = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
+        let lowLatency = compatible ? nil
+            : [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         var status = VTCompressionSessionCreate(
             allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
             encoderSpecification: lowLatency, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &s)
-        lowLatencyMode = status == noErr
+        lowLatencyMode = status == noErr && !compatible
         if status != noErr {
             status = VTCompressionSessionCreate(
                 allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
@@ -39,7 +42,8 @@ public final class H264Encoder: @unchecked Sendable {
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_ProfileLevel,
-            lowLatencyMode ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
+            compatible ? kVTProfileLevel_H264_Main_AutoLevel
+                : lowLatencyMode ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate)
         // Cap bursts at 1.5x the average over one second so the Wi-Fi link isn't swamped.
         set(kVTCompressionPropertyKey_DataRateLimits, [Double(bitrate) * 1.5 / 8, 1.0] as CFArray)

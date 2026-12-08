@@ -19,6 +19,12 @@ public final class StreamServer: @unchecked Sendable {
 
     /// Called (on the server queue) when a viewer joins and needs a keyframe.
     public var onViewerJoined: (() -> Void)?
+    /// The MIME type the TV accepted for the stream (TVs differ: video/mpeg, video/MP2T, …).
+    private var _contentType = "video/mpeg"
+    public var contentType: String {
+        get { queue.sync { _contentType } }
+        set { queue.sync { _contentType = newValue } }
+    }
     public private(set) var port: UInt16 = 0
 
     // Stats and padding bookkeeping (server queue only).
@@ -208,9 +214,9 @@ public final class StreamServer: @unchecked Sendable {
         } else {
             h = "HTTP/1.1 200 OK\r\nContent-Length: \(Self.fakeSize)\r\n"
         }
-        h += "Content-Type: video/mpeg\r\nAccept-Ranges: bytes\r\n"
+        h += "Content-Type: \(_contentType)\r\nAccept-Ranges: bytes\r\n"
             + "transferMode.dlna.org: Streaming\r\n"
-            + "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n"
+            + "contentFeatures.dlna.org: \(RendererControl.dlnaFlags)\r\n"
             + "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
 
         if method == "HEAD" { respond(conn, h, close: true); return }

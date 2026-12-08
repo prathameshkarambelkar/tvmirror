@@ -13,6 +13,9 @@ public struct MirrorOptions: Sendable, Equatable {
     public var showCursor = true
     /// Shorter keyframe interval, smaller presentation delay and stream padding.
     public var lowLatency = true
+    /// For TVs that show nothing or stutter: H.264 Main profile, at most 30 fps and 8 Mbps,
+    /// no stream padding, and a little more buffering.
+    public var compatibility = false
     public var port: UInt16 = 8765
 
     public init(source: CaptureSource.Kind) { self.source = source }
@@ -28,6 +31,8 @@ public struct MirrorStats: Sendable {
     public var sourceHidden = false
     /// How long the TV hasn't been reading the stream (0 while it is).
     public var secondsWithoutViewer = 0.0
+    /// The TV has read the stream at least once this session.
+    public var tvEverConnected = false
 }
 
 /// Capture -> H.264/AAC -> MPEG-TS -> HTTP, and the TV told to play it.
@@ -61,12 +66,20 @@ public final class MirrorSession: @unchecked Sendable {
     public private(set) var renderer: Renderer?
     public var onError: ((Error) -> Void)?
 
-    public init(lowLatency: Bool = true) {
-        muxer = TSMuxer(ptsDelayMs: lowLatency ? 50 : 150)
+    private var everConnected = false
+
+    public init(lowLatency: Bool = true, compatibility: Bool = false) {
+        muxer = TSMuxer(ptsDelayMs: compatibility ? 300 : lowLatency ? 50 : 150)
     }
 
-    public func start(on renderer: Renderer, options o: MirrorOptions, tellTV: Bool = true) async throws {
-        Log.write("Starting: \(o.width)×\(o.height) @ \(o.fps) fps, \(o.videoBitrate / 1_000_000) Mbps, "
+    public func start(on renderer: Renderer, options opts: MirrorOptions, tellTV: Bool = true) async throws {
+        var o = opts
+        if o.compatibility {
+            o.fps = min(o.fps, 30)
+            o.videoBitrate = min(o.videoBitrate, 8_000_000)
+            o.lowLatency = false
+        }
+        Log.write((o.compatibility ? "[compatibility mode] " : "") + "Starting: \(o.width)×\(o.height) @ \(o.fps) fps, \(o.videoBitrate / 1_000_000) Mbps, "
                   + "audio \(o.audio ? "on" : "off"), low latency \(o.lowLatency ? "on" : "off")")
         guard let ip = localIPAddress(towards: renderer.host) else {
             throw ScreenCapture.error("Can't reach the TV at \(renderer.host). Is it on the same network?")
@@ -83,7 +96,7 @@ public final class MirrorSession: @unchecked Sendable {
 
             let video = try H264Encoder(
                 width: o.width, height: o.height, fps: o.fps, bitrate: o.videoBitrate,
-                keyframeSeconds: o.lowLatency ? 1 : 2
+                keyframeSeconds: o.lowLatency ? 1 : 2, compatible: o.compatibility
             ) { [weak self] data, pts, key in
                 guard let self else { return }
                 self.muxQueue.async {
@@ -97,7 +110,10 @@ public final class MirrorSession: @unchecked Sendable {
             // Always send an audio track (silent when sound is off): some TVs won't start without one.
             aac = try AACEncoder()
 
-            server.onViewerJoined = { [weak video] in video?.requestKeyframe() }
+            server.onViewerJoined = { [weak self, weak video] in
+                video?.requestKeyframe()
+                self?.everConnected = true
+            }
             try await server.start(preferredPort: o.port)
             try checkNotStopped()
             if o.lowLatency { server.setPadding(bitsPerSecond: max(o.videoBitrate * 2, 16_000_000)) }
@@ -115,33 +131,64 @@ public final class MirrorSession: @unchecked Sendable {
             try await playOnTV(renderer, url: url)
             try checkNotStopped()
             lastViewerAt = DispatchTime.now()
+            watchFirstConnection()
         } catch {
             await teardown()
             throw error
         }
     }
 
-    /// Tell the TV to play the stream. If it doesn't answer, it may have restarted on a
-    /// new port: look for it again by name (or address) and try once more.
+    /// Tell the TV to play the stream, in a format it says it accepts. If it doesn't
+    /// answer, it may have restarted on a new port: look for it again and try once more.
     private func playOnTV(_ tv: Renderer, url: URL) async throws {
-        if await RendererControl(tv).play(url, title: "Mac screen") {
-            control = RendererControl(tv)
-            Log.write("Playing on \(tv.name)")
-            return
+        var failure = "The TV didn't answer."
+        var tv = tv
+        attempts: for attempt in 0..<2 {
+            if attempt == 1 {
+                try checkNotStopped()
+                Log.write("\(tv.name): \(failure) Searching for it again")
+                let found = await Discovery.find(timeout: 3, alsoTry: [tv.location.absoluteString, tv.host])
+                guard let again = found.first(where: { $0.name == tv.name && $0.id != tv.id })
+                        ?? found.first(where: { $0.host == tv.host && $0.id != tv.id }) else { break }
+                tv = again
+                Log.write("Found \(tv.name) again at \(tv.location.host ?? "?"):\(tv.location.port ?? 0)")
+            }
+            let control = RendererControl(tv)
+            let formats = await control.acceptedFormats()
+            let types = RendererControl.streamTypes(forFormats: formats)
+            if !formats.isEmpty {
+                let ts = formats.contains { f in RendererControl.transportStreamTypes.contains { f.lowercased().contains($0) } }
+                Log.write("\(tv.name) lists \(formats.count) formats\(ts ? "" : ", none of them MPEG-TS; trying anyway")")
+            }
+            let result = await control.play(url, title: "Mac screen", types: types) { [server] mime in
+                server.contentType = mime
+            }
+            switch result {
+            case .playing(let mime):
+                self.control = control
+                renderer = tv
+                Log.write("Playing on \(tv.name) as \(mime)")
+                return
+            case .failed(let why):
+                failure = why
+                // Refused (not silent): the TV is there, so searching again won't help.
+                if why != "The TV didn't answer." { break attempts }
+            }
         }
-        try checkNotStopped()
-        Log.write("\(tv.name) didn't accept the stream; searching for it again")
-        let found = await Discovery.find(timeout: 3)
-        if let again = found.first(where: { $0.name == tv.name && $0.id != tv.id })
-            ?? found.first(where: { $0.host == tv.host && $0.id != tv.id }),
-           await RendererControl(again).play(url, title: "Mac screen") {
-            control = RendererControl(again)
-            renderer = again
-            Log.write("Playing on \(again.name) (found again at \(again.location.host ?? "?"):\(again.location.port ?? 0))")
-            return
+        throw ScreenCapture.error("\(tv.name): \(failure) Make sure it's on and not in a screen-mirroring "
+                                  + "or cast input. If it keeps failing, turn on Compatibility mode.")
+    }
+
+    /// Some TVs accept the stream but only start reading it after another Play.
+    private func watchFirstConnection() {
+        Task { [weak self] in
+            for wait in [10, 15] {
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                guard let self, self.running.value, !self.everConnected, let control = self.control else { return }
+                Log.write("The TV accepted the stream but hasn't started reading it; asking it to play again")
+                await control.call("Play", "<Speed>1</Speed>", timeout: 10)
+            }
         }
-        throw ScreenCapture.error("\(tv.name) didn't respond. Make sure it's on and not in a screen-mirroring "
-                                  + "or cast input, then try again.")
     }
 
     /// Ask the TV to start playing the stream again (after it was stopped with its remote,
@@ -195,6 +242,7 @@ public final class MirrorSession: @unchecked Sendable {
         s.secondsWithoutViewer = Double(now.uptimeNanoseconds - lastViewerAt.uptimeNanoseconds) / 1e9
         s.waitingForPicture = !(capture?.hasPicture ?? true)
         s.sourceHidden = capture?.sourceHidden ?? false
+        s.tvEverConnected = everConnected
         statsAt = now; statsBytes = bytes; statsFrames = frames
         return s
     }
