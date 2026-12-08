@@ -8,7 +8,8 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 
 ## Features
 
-- **Finds TVs automatically** on your network (DLNA / UPnP media renderers).
+- **Finds TVs automatically** on your network (DLNA / UPnP media renderers), remembers them, and lets you **add a TV by IP address** when it doesn't show up.
+- **Works with picky TVs.** Asks the TV which formats it accepts and retries the ways TVs differ (format name, metadata, a busy player). A **Compatibility mode** sends simpler video for older TVs.
 - **Mirror the whole screen or one window.** To show a browser tab, pick the browser's window.
 - **Sound on the TV.** Captures the Mac's own audio, no extra driver needed. Can be turned off.
 - **Fills the TV.** Crops a 16:10 Mac screen to 16:9 so full-screen video has no extra bars (optional).
@@ -20,7 +21,7 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 ## Requirements
 
 - macOS 14 Sonoma or later
-- A TV (or other device) with DLNA / UPnP AV "media renderer" support, on the same network
+- A TV (or other device) with DLNA / UPnP AV "media renderer" support, on the same network. Many LG, Samsung, Sony, Philips, TCL and budget smart TVs have it. TVs that only support Chromecast, AirPlay or Roku casting won't work. If your TV shows up in TVMirror, it works.
 - Apple Silicon or Intel Mac
 
 ## Download
@@ -52,7 +53,7 @@ The build script signs the app with a fixed identity, so the permission survives
 
 ## Using it
 
-1. Pick your TV. Click ↻ if it isn't listed yet; some TVs answer slowly.
+1. Pick your TV. Click ↻ if it isn't listed yet; some TVs answer slowly. Still missing? Click **+** and enter the TV's IP address (it's in the TV's network settings).
 2. Choose **Screen** or **Window**.
 3. Set sound and quality, then click **Start Mirroring**.
 
@@ -65,6 +66,7 @@ dist/tvmirror-cli --list                          # TVs, displays and windows
 dist/tvmirror-cli                                 # mirror the main screen to the first TV
 dist/tvmirror-cli --window Safari --no-audio      # one window, no sound
 dist/tvmirror-cli --res 720p --mbps 6 --fit       # lighter stream, whole screen with bars
+dist/tvmirror-cli --tv 192.168.1.20 --compat      # a TV by IP, in compatibility mode
 dist/tvmirror-cli --stop                          # tell the TV to stop
 ```
 
@@ -110,7 +112,8 @@ Code layout:
 
 ## Troubleshooting
 
-- **No TV found:** make sure the TV is on, isn't in a cast or screen-mirroring input mode, and is on the same network. Check that Local Network access is allowed for TVMirror in System Settings › Privacy & Security.
+- **No TV found:** make sure the TV is on, isn't in a cast or screen-mirroring input mode, and is on the same network. If TVMirror says macOS is blocking it, turn on TVMirror in System Settings › Privacy & Security › Local Network. Some TVs don't answer the search while they're playing something, and some networks (guest Wi-Fi, some mesh systems) block it: click **+** and add the TV by its IP address. TVMirror remembers TVs it has used.
+- **TV found but stays black, or says the format isn't supported:** turn on **Compatibility mode** (Quality section, or `--compat` in the CLI).
 - **Black picture or no capture:** check Screen Recording permission, then reopen the app.
 - **Stutters:** choose a lower quality or 720p, or turn off Low latency.
 - The log (the ☰ button in the window) shows what the TV is requesting.
