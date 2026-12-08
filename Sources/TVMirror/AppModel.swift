@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
     @Published var tvs: [Renderer] = []
     @Published var selectedTV: String? { didSet { defaults.set(tvName(selectedTV), forKey: "tv") } }
     @Published var searching = false
+    /// macOS is blocking network discovery for this app (Local Network permission off).
+    @Published var localNetworkBlocked = false
 
     @Published var displays: [CaptureSource] = []
     @Published var windows: [CaptureSource] = []
@@ -111,6 +113,7 @@ final class AppModel: ObservableObject {
         searching = true
         status = "Looking for TVs…"
         let found = await Discovery.find(timeout: 3)
+        localNetworkBlocked = found.isEmpty && Discovery.localNetworkBlocked
         tvs = found
         searching = false
         if selectedTV == nil || !found.contains(where: { $0.id == selectedTV }) {
@@ -118,7 +121,8 @@ final class AppModel: ObservableObject {
             selectedTV = (found.first { $0.name == remembered } ?? found.first)?.id
         }
         if phase == .idle {
-            status = found.isEmpty ? "No TV found. Make sure it's on and on the same Wi-Fi." : "Ready"
+            status = localNetworkBlocked ? "TVMirror isn't allowed to search the network."
+                : found.isEmpty ? "No TV found. Make sure it's on and on the same Wi-Fi." : "Ready"
         }
     }
 
@@ -142,6 +146,10 @@ final class AppModel: ObservableObject {
             // Adds TVMirror to the Screen Recording list (and prompts once).
             if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         }
+    }
+
+    func openLocalNetworkSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
     }
 
     func openPrivacySettings() {

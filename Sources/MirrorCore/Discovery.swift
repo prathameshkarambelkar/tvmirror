@@ -19,6 +19,10 @@ public struct Renderer: Identifiable, Hashable, Sendable {
 
 /// SSDP discovery of renderers that support UPnP AVTransport.
 public enum Discovery {
+    /// True when the last search couldn't send anything: macOS blocks it when the app's
+    /// Local Network permission is off ("No route to host" for every packet).
+    public nonisolated(unsafe) static var localNetworkBlocked = false
+
     public static func find(timeout: TimeInterval = 3) async -> [Renderer] {
         let locations: [URL] = await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -47,14 +51,22 @@ public enum Discovery {
         addr.sin_addr.s_addr = inet_addr("239.255.255.250")
         let msg = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
             + "MX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+        var sent = 0, lastErr: Int32 = 0
         for _ in 0..<2 {
-            _ = msg.withCString { p in
+            let n = msg.withCString { p in
                 withUnsafePointer(to: &addr) { ap in
                     ap.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                         sendto(fd, p, strlen(p), 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                     }
                 }
             }
+            if n > 0 { sent += 1 } else { lastErr = errno }
+        }
+        localNetworkBlocked = sent == 0 && (lastErr == EHOSTUNREACH || lastErr == EPERM || lastErr == EACCES)
+        if sent == 0 {
+            Log.write("Couldn't search the network: \(String(cString: strerror(lastErr)))"
+                      + (localNetworkBlocked ? " (Local Network access is probably off for this app)" : ""))
+            return []
         }
 
         var result: [URL] = []

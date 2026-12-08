@@ -43,7 +43,16 @@ struct ContentView: View {
         } header: {
             Text("Cast to")
         } footer: {
-            if let tv = model.currentTV { Text("\(tv.host) · DLNA").foregroundStyle(.secondary) }
+            if model.localNetworkBlocked {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("macOS is blocking TVMirror from finding TVs. Turn on TVMirror under Local Network, then click ↻.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Button("Open Local Network Settings") { model.openLocalNetworkSettings() }
+                }
+            } else if let tv = model.currentTV {
+                Text("\(tv.host) · DLNA").foregroundStyle(.secondary)
+            }
         }
     }
 
