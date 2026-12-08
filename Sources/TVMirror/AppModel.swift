@@ -33,6 +33,10 @@ final class AppModel: ObservableObject {
     @Published var searching = false
     /// macOS is blocking network discovery for this app (Local Network permission off).
     @Published var localNetworkBlocked = false
+    /// Devices that only support Chromecast (found, but TVMirror can't use them).
+    @Published var castOnlyDevices: [String] = []
+    @Published var addingTV = false
+    @Published var addTVError: String?
 
     @Published var displays: [CaptureSource] = []
     @Published var windows: [CaptureSource] = []
@@ -48,6 +52,7 @@ final class AppModel: ObservableObject {
     @Published var fill: Bool { didSet { defaults.set(fill, forKey: "fill") } }
     @Published var showCursor: Bool { didSet { defaults.set(showCursor, forKey: "cursor") } }
     @Published var lowLatency: Bool { didSet { defaults.set(lowLatency, forKey: "lowLatency") } }
+    @Published var compatibility: Bool { didSet { defaults.set(compatibility, forKey: "compat") } }
     @Published var resolution: Resolution { didSet { defaults.set(resolution.rawValue, forKey: "res") } }
     @Published var fps: Int { didSet { defaults.set(fps, forKey: "fps") } }
     @Published var quality: Quality { didSet { defaults.set(quality.rawValue, forKey: "quality") } }
@@ -71,6 +76,7 @@ final class AppModel: ObservableObject {
         fill = defaults.bool(forKey: "fill")
         showCursor = defaults.bool(forKey: "cursor")
         lowLatency = defaults.bool(forKey: "lowLatency")
+        compatibility = defaults.bool(forKey: "compat")
         resolution = Resolution(rawValue: defaults.string(forKey: "res") ?? "") ?? .p1080
         fps = defaults.integer(forKey: "fps")
         quality = Quality(rawValue: defaults.string(forKey: "quality") ?? "") ?? .high
@@ -101,6 +107,48 @@ final class AppModel: ObservableObject {
 
     private func tvName(_ id: String?) -> String? { tvs.first { $0.id == id }?.name }
 
+    /// The TV's name, plus its address when two TVs share a name ("Smart TV" is common).
+    func label(for tv: Renderer) -> String {
+        tvs.filter { $0.name == tv.name }.count > 1 ? "\(tv.name) (\(tv.host))" : tv.name
+    }
+
+    /// Description URLs and addresses of TVs used or added before. Probed directly on every
+    /// search, for TVs that don't answer the network-wide search (some don't while playing).
+    private var knownTVs: [String] {
+        get { defaults.stringArray(forKey: "knownTVs") ?? [] }
+        set { defaults.set(Array(newValue.suffix(8)), forKey: "knownTVs") }
+    }
+
+    private func remember(_ tv: Renderer) {
+        var list = knownTVs.filter { URL(string: $0)?.host != tv.host && $0 != tv.host }
+        list.append(tv.location.absoluteString)
+        list.append(tv.host)          // the port can change when the TV restarts
+        knownTVs = list
+    }
+
+    /// For TVs that never show up in the search (guest networks, mesh Wi-Fi, picky TVs).
+    func addTV(address raw: String) async {
+        let host = raw.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "http://", with: "").split(separator: "/").first
+            .map { String($0.split(separator: ":").first ?? "") } ?? ""
+        guard inet_addr(host) != INADDR_NONE, !host.isEmpty else {
+            addTVError = "Enter the TV's IP address, like 192.168.1.20."
+            return
+        }
+        addingTV = true
+        addTVError = nil
+        let found = await Discovery.probe(host: host)
+        addingTV = false
+        guard let found else {
+            addTVError = "No DLNA TV answered at \(host). Check the address, and that the TV is on."
+            return
+        }
+        remember(found)
+        if !tvs.contains(where: { $0.id == found.id }) { tvs.append(found) }
+        selectedTV = found.id
+        status = "Ready"
+    }
+
     // MARK: - Discovery
 
     func refreshAll() async {
@@ -112,8 +160,9 @@ final class AppModel: ObservableObject {
     func refreshTVs() async {
         searching = true
         status = "Looking for TVs…"
-        let found = await Discovery.find(timeout: 3)
+        let found = await Discovery.find(timeout: 3, alsoTry: knownTVs)
         localNetworkBlocked = found.isEmpty && Discovery.localNetworkBlocked
+        castOnlyDevices = Discovery.castOnlyDevices
         tvs = found
         searching = false
         if selectedTV == nil || !found.contains(where: { $0.id == selectedTV }) {
@@ -182,8 +231,9 @@ final class AppModel: ObservableObject {
         o.fillScreen = fill
         o.showCursor = showCursor
         o.lowLatency = lowLatency
+        o.compatibility = compatibility
 
-        let session = MirrorSession(lowLatency: lowLatency)
+        let session = MirrorSession(lowLatency: lowLatency, compatibility: compatibility)
         session.onError = { [weak self] e in
             Task { @MainActor in
                 guard let self, self.session === session else { return }
@@ -198,10 +248,13 @@ final class AppModel: ObservableObject {
                 try await session.start(on: tv, options: o)
                 // Stopped (quit, capture error) while starting: don't come back to life.
                 guard self.session === session, phase == .starting else { await session.stop(); return }
-                if let found = session.renderer, found.id != tv.id {
-                    // The TV restarted and answers on a new address; remember that.
-                    tvs = tvs.map { $0.name == tv.name ? found : $0 }
-                    selectedTV = found.id
+                if let found = session.renderer {
+                    if found.id != tv.id {
+                        // The TV restarted and answers on a new address.
+                        tvs = tvs.map { $0.id == tv.id ? found : $0 }
+                        selectedTV = found.id
+                    }
+                    remember(found)
                 }
                 phase = .running
                 mirroringStatus = "Mirroring \(source.title) to \(session.renderer?.name ?? tv.name)"
@@ -261,7 +314,8 @@ final class AppModel: ObservableObject {
                         ? "Waiting for a picture. If the window is minimized, restore it."
                         : "The window is minimized or hidden. Restore it to update the TV."
                 } else if self.tvNotWatching {
-                    self.status = "The TV isn't playing the stream."
+                    self.status = s.tvEverConnected ? "The TV isn't playing the stream."
+                        : "The TV hasn't started playing. If it stays blank, stop and turn on Compatibility mode."
                 } else if self.status != "Sending to the TV again…" {
                     self.status = self.mirroringStatus
                 }

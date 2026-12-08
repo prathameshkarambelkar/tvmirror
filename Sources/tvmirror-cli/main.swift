@@ -5,7 +5,8 @@ let usage = """
 tvmirror-cli — mirror your Mac to a DLNA smart TV
 
   tvmirror-cli [options]
-    --tv <ip|name>        TV to use (default: first one found)
+    --tv <ip|name>        TV to use (default: first one found). An IP also works for
+                          TVs that don't show up in the search.
     --window <text>       mirror the first window whose title/app contains <text>
     --display <n>         mirror display n (default 1)
     --res 720p|1080p      output resolution (default 1080p)
@@ -15,6 +16,7 @@ tvmirror-cli — mirror your Mac to a DLNA smart TV
     --fit                 show the whole screen with bars instead of filling the TV
     --no-low-latency      larger buffers; smoother on weak Wi-Fi
     --no-cursor           hide the mouse pointer
+    --compat              compatibility mode for TVs that show nothing or stutter
     --list                list TVs, displays and windows, then exit
     --stop                tell the TV to stop, then exit
     -v                    verbose logging
@@ -39,16 +41,21 @@ let res = value("--res") ?? "1080p", fps = Int(value("--fps") ?? "30") ?? 30
 let mbps = Double(value("--mbps") ?? "10") ?? 10
 let noAudio = flag("--no-audio"), fit = flag("--fit"), noLL = flag("--no-low-latency")
 let noCursor = flag("--no-cursor"), list = flag("--list"), stopOnly = flag("--stop")
+let compat = flag("--compat")
 let serveOnly = flag("--serve-only")   // testing: stream without telling the TV
 if !args.isEmpty { fail("Unknown option: \(args[0])\n\n\(usage)") }
 
 print("Looking for TVs…")
-let tvs = await Discovery.find(timeout: 4)
+// An IP given with --tv is also probed directly, for TVs that don't answer the search.
+let tvs = await Discovery.find(timeout: 4, alsoTry: tvArg.map { [$0] } ?? [])
 let sources = try? await CaptureSource.available()
 
 if list {
     print("\nTVs:"); tvs.forEach { print("  \($0.name)  (\($0.host))") }
-    if tvs.isEmpty { print("  none found") }
+    if tvs.isEmpty {
+        print(Discovery.localNetworkBlocked ? "  none (Local Network access is blocked for this app)" : "  none found")
+    }
+    for name in Discovery.castOnlyDevices { print("  (\(name) only supports Chromecast, which tvmirror can't use)") }
     if let sources {
         print("\nDisplays:"); sources.displays.enumerated().forEach { print("  \($0 + 1). \($1.title) \($1.detail)") }
         print("\nWindows:"); sources.windows.forEach { print("  \($0.label)") }
@@ -93,8 +100,9 @@ opts.audio = !noAudio
 opts.fillScreen = !fit
 opts.lowLatency = !noLL
 opts.showCursor = !noCursor
+opts.compatibility = compat
 
-let session = MirrorSession(lowLatency: opts.lowLatency)
+let session = MirrorSession(lowLatency: opts.lowLatency, compatibility: opts.compatibility)
 session.onError = { e in fail("Capture stopped: \(e.localizedDescription)") }
 do { try await session.start(on: tv, options: opts, tellTV: !serveOnly) } catch { fail(error.localizedDescription) }
 print("Mirroring. Press Ctrl+C to stop.")

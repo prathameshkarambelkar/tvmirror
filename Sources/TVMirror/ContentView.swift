@@ -4,6 +4,8 @@ import MirrorCore
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @State private var showLog = false
+    @State private var showAddTV = false
+    @State private var tvAddress = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,7 +32,7 @@ struct ContentView: View {
             HStack {
                 Picker("TV", selection: $model.selectedTV) {
                     if model.tvs.isEmpty { Text(model.searching ? "Searching…" : "No TV found").tag(String?.none) }
-                    ForEach(model.tvs) { tv in Text(tv.name).tag(Optional(tv.id)) }
+                    ForEach(model.tvs) { tv in Text(model.label(for: tv)).tag(Optional(tv.id)) }
                 }
                 Button {
                     Task { await model.refreshTVs() }
@@ -39,6 +41,10 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Search the network again")
+                Button { model.addTVError = nil; showAddTV = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderless)
+                    .help("Add a TV by its IP address")
+                    .popover(isPresented: $showAddTV, arrowEdge: .bottom) { addTVPopover }
             }
         } header: {
             Text("Cast to")
@@ -51,7 +57,15 @@ struct ContentView: View {
                     Button("Open Local Network Settings") { model.openLocalNetworkSettings() }
                 }
             } else if let tv = model.currentTV {
-                Text("\(tv.host) · DLNA").foregroundStyle(.secondary)
+                Text([tv.host, tv.manufacturer, tv.model].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(.secondary)
+            } else if !model.castOnlyDevices.isEmpty {
+                Text("Found \(model.castOnlyDevices.joined(separator: ", ")), which only supports Chromecast. "
+                     + "TVMirror needs DLNA. If your TV isn't listed, click + and enter its IP address.")
+                    .foregroundStyle(.secondary)
+            } else if model.tvs.isEmpty && !model.searching {
+                Text("Not listed? Click + and enter the TV's IP address (in the TV's network settings).")
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -125,6 +139,13 @@ struct ContentView: View {
             }
             Toggle("Low latency", isOn: $model.lowLatency)
                 .help("Shorter keyframe interval and a steadier data rate so the TV shows the picture sooner. Turn off on weak Wi-Fi.")
+                .disabled(model.compatibility)
+            Toggle("Compatibility mode", isOn: $model.compatibility)
+                .help("For TVs that show nothing, a black screen or stutter: a simpler video format, at most 30 fps, a bit more delay.")
+            if model.compatibility {
+                Text("Simpler video for older TVs: at most 30 fps and 8 Mbps, slightly more delay.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -165,6 +186,33 @@ struct ContentView: View {
             .disabled(!(model.canStart || model.phase == .running))
             .keyboardShortcut(.defaultAction)
             .padding([.horizontal, .bottom])
+        }
+    }
+
+    private var addTVPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Add a TV by IP address").font(.headline)
+            Text("Find it in the TV's network settings.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField("192.168.1.20", text: $tvAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
+                    .onSubmit { addTV() }
+                Button("Add") { addTV() }
+                    .disabled(tvAddress.isEmpty || model.addingTV)
+                if model.addingTV { ProgressView().controlSize(.small) }
+            }
+            if let err = model.addTVError {
+                Text(err).font(.caption).foregroundStyle(.orange).frame(width: 240, alignment: .leading)
+            }
+        }
+        .padding()
+    }
+
+    private func addTV() {
+        Task {
+            await model.addTV(address: tvAddress)
+            if model.addTVError == nil { showAddTV = false; tvAddress = "" }
         }
     }
 
