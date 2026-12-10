@@ -1,7 +1,8 @@
 import Foundation
 import Darwin
 
-/// A DLNA / UPnP media renderer (a smart TV, speaker, etc.) found on the network.
+/// A TV (or speaker, etc.) found on the network: a DLNA / UPnP media renderer, or a
+/// Google Cast device (Chromecast, TVs with Chromecast built in).
 public struct Renderer: Identifiable, Hashable, Sendable, Codable {
     public let name: String
     public let location: URL
@@ -15,6 +16,10 @@ public struct Renderer: Identifiable, Hashable, Sendable, Codable {
 
     public var id: String { controlURL.absoluteString }
     public var host: String { location.host ?? "?" }
+    /// A Google Cast device (played to over Cast, with an HLS stream) rather than DLNA.
+    public var isCast: Bool { controlURL.scheme == "cast" }
+    /// "DLNA" or "Google Cast", for telling apart two entries of the same TV.
+    public var protocolName: String { isCast ? "Google Cast" : "DLNA" }
 
     public init(name: String, location: URL, controlURL: URL) {
         self.name = name
@@ -28,63 +33,118 @@ public enum Discovery {
     /// True when the last search couldn't send anything: macOS blocks it when the app's
     /// Local Network permission is off ("No route to host" for every packet).
     public nonisolated(unsafe) static var localNetworkBlocked = false
-    /// Devices seen in the last search that only speak Google Cast (Chromecast), which
-    /// TVMirror can't use. Names, for a helpful message.
-    public nonisolated(unsafe) static var castOnlyDevices: [String] = []
+    /// TVs seen in the last search that only take AirPlay (Apple TV, some Samsung/LG/Sony
+    /// TVs). TVMirror can't stream to them, but macOS Screen Mirroring can. Names.
+    public nonisolated(unsafe) static var airPlayOnlyDevices: [String] = []
 
     /// What we ask for. TVs differ in which of these they answer.
     static let searchTargets = [
         "urn:schemas-upnp-org:device:MediaRenderer:1",
         "urn:schemas-upnp-org:service:AVTransport:1",
         "upnp:rootdevice",
-        "urn:dial-multiscreen-org:service:dial:1",   // only to notice Chromecast-only TVs
     ]
 
     /// Find renderers. `alsoTry` are description URLs or hosts remembered from before
     /// (a TV that doesn't answer multicast, or one added by IP).
     public static func find(timeout: TimeInterval = 3, alsoTry: [String] = []) async -> [Renderer] {
+        async let castFound = findCast(timeout: timeout, alsoTry: alsoTry)
+        async let airPlay = Bonjour.browse("_airplay._tcp", timeout: min(timeout, 2.5))
         let replies: [Reply] = await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async {
                 c.resume(returning: search(timeout: timeout, unicastHosts: alsoTry.compactMap(hostOnly)))
             }
         }
-        var locations = replies.filter { !$0.isDial }.map(\.location)
+        var locations = replies.map(\.location)
         for extra in alsoTry {
-            if let url = URL(string: extra), url.scheme != nil, !locations.contains(url) { locations.append(url) }
+            if let url = URL(string: extra), url.scheme?.hasPrefix("http") == true, !locations.contains(url) {
+                locations.append(url)
+            }
         }
         var found: [Renderer] = []
         await withTaskGroup(of: Renderer?.self) { group in
             for loc in Set(locations) { group.addTask { await describe(loc) } }
             for await r in group { if let r { found.append(r) } }
         }
+        found += await castFound
         var seen = Set<String>()
-        found = found.filter { seen.insert($0.id).inserted }.sorted { ($0.name, $0.host) < ($1.name, $1.host) }
+        found = found.filter { seen.insert($0.id).inserted }
+            .sorted { ($0.name, $0.host, $0.protocolName) < ($1.name, $1.host, $1.protocolName) }
 
-        // Chromecast-only: answered the DIAL search but has no renderer at that address.
-        let rendererHosts = Set(found.map(\.host))
-        var cast: [String] = []
-        for r in replies where r.isDial && !rendererHosts.contains(r.location.host ?? "") {
-            if let name = await dialName(r.location), !cast.contains(name) { cast.append(name) }
+        // AirPlay-only TVs: advertise AirPlay video but nothing TVMirror can use.
+        let usable = Set(found.map(\.host))
+        var air: [String] = []
+        for s in await airPlay where isAirPlayTV(s) && !usable.contains(s.host) && !isThisMac(s.host) {
+            if !air.contains(s.name) { air.append(s.name) }
         }
-        castOnlyDevices = cast
+        airPlayOnlyDevices = air.sorted()
         return found
     }
 
-    /// Look for a renderer at one address (for "Add TV by IP").
-    public static func probe(host: String) async -> Renderer? {
-        await find(timeout: 2.5, alsoTry: [host]).first { $0.host == host }
+    /// Google Cast devices via Bonjour, plus remembered or typed ones checked directly.
+    static func findCast(timeout: TimeInterval, alsoTry: [String]) async -> [Renderer] {
+        var out = await Bonjour.browse("_googlecast._tcp", timeout: min(timeout, 2.5)).map { s -> Renderer in
+            var r = castRenderer(host: s.host, port: s.port, name: s.txt["fn"] ?? s.name)
+            r.model = s.txt["md"] ?? ""
+            return r
+        }
+        let have = Set(out.map(\.id))
+        let remembered = alsoTry.compactMap { s -> (String, UInt16, String?)? in
+            guard let u = URL(string: s), u.scheme == "cast", let h = u.host else { return nil }
+            let name = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "n" }?.value
+            return (h, UInt16(u.port ?? 8009), name)
+        }
+        await withTaskGroup(of: Renderer?.self) { group in
+            for (h, p, name) in remembered where !have.contains(castRenderer(host: h, port: p, name: "").id) {
+                group.addTask {
+                    await CastControl.probe(host: h, port: p) ? castRenderer(host: h, port: p, name: name ?? "Cast device at \(h)") : nil
+                }
+            }
+            for await r in group { if let r { out.append(r) } }
+        }
+        return out
     }
 
-    struct Reply: Hashable { let location: URL; let isDial: Bool }
+    public static func castRenderer(host: String, port: UInt16, name: String) -> Renderer {
+        var c = URLComponents()
+        c.scheme = "cast"; c.host = host; c.port = Int(port)
+        let control = c.url!
+        c.queryItems = [URLQueryItem(name: "n", value: name)]
+        var r = Renderer(name: name, location: c.url!, controlURL: control)
+        r.manufacturer = "Google Cast"
+        r.serviceType = ""
+        return r
+    }
 
-    static func hostOnly(_ s: String) -> String? {
+    /// An AirPlay receiver that takes video (feature bit 0), and isn't a Mac.
+    static func isAirPlayTV(_ s: Bonjour.Service) -> Bool {
+        let model = s.txt["model"] ?? s.txt["am"] ?? ""
+        if ["Mac", "iMac", "AudioAccessory", "AirPort", "iPad", "iPhone"].contains(where: { model.hasPrefix($0) }) { return false }
+        guard let f = (s.txt["features"] ?? s.txt["ft"])?.split(separator: ",").first else { return false }
+        let hex = f.lowercased().hasPrefix("0x") ? f.dropFirst(2) : f[...]
+        return (UInt64(hex, radix: 16) ?? 0) & 1 == 1
+    }
+
+    static func isThisMac(_ host: String) -> Bool {
+        multicastInterfaces().contains { String(cString: inet_ntoa($0)) == host }
+    }
+
+    /// Look for a TV at one address (for "Add TV by IP"): DLNA first, then Google Cast.
+    public static func probe(host: String) async -> Renderer? {
+        if let r = await find(timeout: 2.5, alsoTry: [host]).first(where: { $0.host == host && !$0.isCast }) { return r }
+        if await CastControl.probe(host: host) { return castRenderer(host: host, port: 8009, name: "Cast device at \(host)") }
+        return nil
+    }
+
+    struct Reply: Hashable { let location: URL }
+
+    public static func hostOnly(_ s: String) -> String? {
         if let url = URL(string: s), url.scheme != nil { return url.host }
         return inet_addr(s) == INADDR_NONE ? nil : s
     }
 
     /// Kept for the command-line tool and older callers.
     public static func ssdpLocations(timeout: TimeInterval) -> [URL] {
-        search(timeout: timeout, unicastHosts: []).filter { !$0.isDial }.map(\.location)
+        search(timeout: timeout, unicastHosts: []).map(\.location)
     }
 
     /// M-SEARCH on every network interface (Wi-Fi, Ethernet; a VPN can otherwise grab
@@ -141,8 +201,7 @@ public enum Discovery {
                     line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
             }
             guard let loc = headers["location"], let url = URL(string: loc), url.host != nil else { continue }
-            let st = (headers["st"] ?? headers["nt"] ?? "").lowercased()
-            let reply = Reply(location: url, isDial: st.contains("dial-multiscreen"))
+            let reply = Reply(location: url)
             if !replies.contains(reply) { replies.append(reply) }
         }
         localNetworkBlocked = sent == 0 && (lastErr == EHOSTUNREACH || lastErr == EPERM || lastErr == EACCES)
@@ -200,13 +259,6 @@ public enum Discovery {
         r.manufacturer = XML.unescape(XML.first(xml, "manufacturer") ?? "")
         r.model = XML.unescape(XML.first(xml, "modelName") ?? "")
         return r
-    }
-
-    static func dialName(_ location: URL) async -> String? {
-        var req = URLRequest(url: location)
-        req.timeoutInterval = 2
-        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
-        return XML.first(String(decoding: data, as: UTF8.self), "friendlyName").map(XML.unescape)
     }
 }
 
