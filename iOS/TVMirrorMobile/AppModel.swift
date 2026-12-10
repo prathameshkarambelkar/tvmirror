@@ -121,7 +121,13 @@ final class AppModel: ObservableObject {
         }
         addingTV = true
         addTVError = nil
-        let found = await Discovery.probe(host: host)
+        // A full description URL (http://IP:port/path) is checked directly.
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        var found: Renderer?
+        if trimmed.hasPrefix("http"), let url = URL(string: trimmed), url.port != nil {
+            found = await Discovery.describe(url: url)
+        }
+        if found == nil { found = await Discovery.probe(host: host) }
         addingTV = false
         guard let found else {
             addTVError = "No TV answered at \(host) (DLNA or Google Cast). Check the address, and that the TV is on."

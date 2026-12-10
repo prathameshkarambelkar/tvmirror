@@ -59,6 +59,9 @@ public enum Discovery {
     public static func find(timeout: TimeInterval = 3, alsoTry: [String] = []) async -> [Renderer] {
         async let castFound = findCast(timeout: timeout, alsoTry: alsoTry)
         async let airPlay = Bonjour.browse("_airplay._tcp", timeout: min(timeout, 2.5))
+        // Without multicast (iOS), also look for TVs on their usual HTTP ports.
+        async let byPort: [Renderer] = sweepSubnet
+            ? PortProbe.renderers(hosts: localSubnetHosts(), ports: PortProbe.commonPorts, connectTimeout: 0.5) : []
         let replies: [Reply] = await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async {
                 c.resume(returning: search(timeout: timeout, unicastHosts: alsoTry.compactMap(hostOnly),
@@ -75,6 +78,14 @@ public enum Discovery {
         await withTaskGroup(of: Renderer?.self) { group in
             for loc in Set(locations) { group.addTask { await describe(loc) } }
             for await r in group { if let r { found.append(r) } }
+        }
+        found += await byPort
+        // Remembered TVs (by IP) that didn't turn up: their port may have changed, so look
+        // at all of that address's ports.
+        if sweepSubnet {
+            let seenHosts = Set(found.map(\.host))
+            let missing = Set(alsoTry.filter { URL(string: $0)?.scheme == nil }.compactMap(hostOnly)).subtracting(seenHosts)
+            for host in missing { if let r = await probe(host: host) { found.append(r) } }
         }
         found += await castFound
         var seen = Set<String>()
@@ -143,7 +154,21 @@ public enum Discovery {
     public static func probe(host: String) async -> Renderer? {
         if let r = await find(timeout: 2.5, alsoTry: [host]).first(where: { $0.host == host && !$0.isCast }) { return r }
         if await CastControl.probe(host: host) { return castRenderer(host: host, port: 8009, name: "Cast device at \(host)") }
-        return nil
+        // TVs that ignore direct searches: look for their description page, on the usual
+        // ports first, then the range TVs pick a port from.
+        if let r = await PortProbe.renderers(hosts: [host], ports: PortProbe.commonPorts, connectTimeout: 1).first { return r }
+        return await PortProbe.renderers(hosts: [host], ports: widePorts, connectTimeout: 0.3).first
+    }
+
+    /// A description URL typed or pasted in (http://IP:port/path).
+    public static func describe(url: URL) async -> Renderer? { await describe(url, timeout: 4) }
+
+    /// Ports beyond the usual ones: a few web ports, then the dynamic range (49152–65535)
+    /// that TVs pick their UPnP port from.
+    static var widePorts: [UInt16] {
+        let common = Set(PortProbe.commonPorts)
+        return ([80, 8080, 8000, 8008, 8200, 1400, 2869, 5000, 7000, 8888, 9000, 10247, 16000] + Array(49152...65535))
+            .filter { !common.contains($0) }
     }
 
     struct Reply: Hashable { let location: URL }
@@ -258,9 +283,9 @@ public enum Discovery {
 
     /// Read a device description and pick out the AVTransport service. Handles embedded
     /// devices (the renderer inside a root device), relative URLs and namespaced XML.
-    static func describe(_ location: URL) async -> Renderer? {
+    static func describe(_ location: URL, timeout: TimeInterval = 4) async -> Renderer? {
         var req = URLRequest(url: location)
-        req.timeoutInterval = 4
+        req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode ?? 200 < 300 else { return nil }
         let xml = String(decoding: data, as: UTF8.self)
