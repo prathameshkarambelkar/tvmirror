@@ -41,8 +41,8 @@ final class AppModel: ObservableObject {
     }
 
     var currentTV: Renderer? { tvs.first { $0.id == selectedTV } }
-    /// The app and the broadcast extension can share settings (needs the App Group in signing).
-    var appGroupReady: Bool { store.isShared }
+    /// The app and the broadcast extension can share settings (needs the keychain group in signing).
+    var sharingReady: Bool { store.isShared }
 
     // MARK: Setup
 

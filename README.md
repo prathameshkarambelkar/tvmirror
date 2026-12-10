@@ -136,7 +136,7 @@ Code layout:
 | `Sources/tvmirror-cli/` | Command-line tool |
 | `iOS/TVMirrorMobile/` | iPhone and iPad app: TV list, settings, Start button |
 | `iOS/Broadcast/` | Broadcast Upload Extension: screen and app audio from ReplayKit to the stream |
-| `iOS/Shared/` | Settings and status shared by the app and the extension (App Group) |
+| `iOS/Shared/` | Settings and status shared by the app and the extension (a shared keychain group, which free Apple IDs can use) |
 
 ## Limitations
 

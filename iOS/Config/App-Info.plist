@@ -8,7 +8,7 @@
 		<string>_airplay._tcp</string>
 		<string>_tvmirror._tcp</string>
 	</array>
-	<key>TVMAppGroup</key>
-	<string>group.$(TVM_BUNDLE_PREFIX)</string>
+	<key>TVMKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(TVM_BUNDLE_PREFIX).shared</string>
 </dict>
 </plist>

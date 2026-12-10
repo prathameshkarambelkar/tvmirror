@@ -16,7 +16,7 @@
 		<key>RPBroadcastProcessMode</key>
 		<string>RPBroadcastProcessModeSampleBuffer</string>
 	</dict>
-	<key>TVMAppGroup</key>
-	<string>group.$(TVM_BUNDLE_PREFIX)</string>
+	<key>TVMKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(TVM_BUNDLE_PREFIX).shared</string>
 </dict>
 </plist>

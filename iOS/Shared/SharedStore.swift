@@ -2,7 +2,7 @@ import Foundation
 import MirrorCore
 
 /// Settings and status shared between the app and the screen-broadcast extension,
-/// through an App Group. The app writes the chosen TV and options; the extension
+/// through a shared keychain group. The app writes the chosen TV and options; the extension
 /// writes how mirroring is going.
 final class SharedStore: @unchecked Sendable {
     enum State: String, Codable { case idle, starting, mirroring, failed }
@@ -24,57 +24,46 @@ final class SharedStore: @unchecked Sendable {
         var size: (Int, Int) { self == .hd ? (1280, 720) : (1920, 1080) }
     }
 
-    /// The App Group, from Info.plist (set from the bundle-ID prefix build setting).
-    static let groupID = Bundle.main.object(forInfoDictionaryKey: "TVMAppGroup") as? String ?? "group.io.github.tvmirror"
-
-    let defaults: UserDefaults
-    /// False when the App Group isn't set up (signing), so the extension can say why.
+    private let kv = KeychainStore()
+    /// False when the shared keychain group isn't set up (signing), so the extension can say why.
     let isShared: Bool
 
-    init() {
-        if let d = UserDefaults(suiteName: Self.groupID) {
-            defaults = d
-            isShared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.groupID) != nil
-        } else {
-            defaults = .standard
-            isShared = false
-        }
-    }
+    init() { isShared = kv.isShared }
 
-    private func get<T: Decodable>(_ key: String) -> T? {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    private func read<T: Decodable>(_ key: String) -> T? {
+        kv.data(key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
-    private func set<T: Encodable>(_ key: String, _ value: T?) {
-        defaults.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
+    private func write<T: Encodable>(_ key: String, _ value: T?) {
+        kv.set(value.flatMap { try? JSONEncoder().encode($0) }, key)
     }
 
     // MARK: Written by the app
 
     var selectedTV: Renderer? {
-        get { get("selectedTV") }
-        set { set("selectedTV", newValue) }
+        get { read("selectedTV") }
+        set { write("selectedTV", newValue) }
     }
     var quality: Quality {
-        get { Quality(rawValue: defaults.string(forKey: "quality") ?? "") ?? .fullHD }
-        set { defaults.set(newValue.rawValue, forKey: "quality") }
+        get { read("quality") ?? .fullHD }
+        set { write("quality", newValue) }
     }
     var audio: Bool {
-        get { defaults.object(forKey: "audio") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "audio") }
+        get { read("audio") ?? true }
+        set { write("audio", newValue) }
     }
     var compatibility: Bool {
-        get { defaults.bool(forKey: "compat") }
-        set { defaults.set(newValue, forKey: "compat") }
+        get { read("compat") ?? false }
+        set { write("compat", newValue) }
     }
     /// Remembered TV addresses, probed directly on every search.
     var knownTVs: [String] {
-        get { defaults.stringArray(forKey: "knownTVs") ?? [] }
-        set { defaults.set(Array(newValue.suffix(8)), forKey: "knownTVs") }
+        get { read("knownTVs") ?? [] }
+        set { write("knownTVs", Array(newValue.suffix(8))) }
     }
     /// Set by the app's Stop button; the extension ends the broadcast when it sees a newer one.
     var stopRequestedAt: Date {
-        get { defaults.object(forKey: "stopRequestedAt") as? Date ?? .distantPast }
-        set { defaults.set(newValue, forKey: "stopRequestedAt") }
+        get { read("stopRequestedAt") ?? .distantPast }
+        set { write("stopRequestedAt", newValue) }
     }
 
     /// Options for MirrorSession from the saved settings.
@@ -92,8 +81,8 @@ final class SharedStore: @unchecked Sendable {
     // MARK: Written by the extension
 
     var status: Status {
-        get { get("status") ?? Status() }
-        set { set("status", newValue) }
+        get { read("status") ?? Status() }
+        set { write("status", newValue) }
     }
 
     func update(_ change: (inout Status) -> Void) {
@@ -103,13 +92,13 @@ final class SharedStore: @unchecked Sendable {
         status = s
     }
 
-    var log: [String] { defaults.stringArray(forKey: "log") ?? [] }
+    var log: [String] { read("log") ?? [] }
 
     func appendLog(_ line: String) {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
-        defaults.set(Array((log + ["\(f.string(from: Date()))  \(line)"]).suffix(60)), forKey: "log")
+        write("log", Array((log + ["\(f.string(from: Date()))  \(line)"]).suffix(60)))
     }
 
-    func clearLog() { defaults.removeObject(forKey: "log") }
+    func clearLog() { write("log", [String]?.none) }
 }

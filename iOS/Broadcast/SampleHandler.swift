@@ -22,7 +22,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         StreamServer.maxSegments = 8
 
         guard store.isShared else {
-            return fail("TVMirror's App Group isn't set up, so the broadcast can't see which TV you chose. "
+            return fail("TVMirror isn't signed with a team, so the broadcast can't see which TV you chose. "
                         + "See the iOS section of the README.")
         }
         guard let tv = store.selectedTV else {

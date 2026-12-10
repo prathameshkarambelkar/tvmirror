@@ -59,8 +59,8 @@ struct ContentView: View {
 
     private var statusSection: some View {
         Section {
-            if !model.appGroupReady {
-                Label("Mirroring can't start: this build's App Group isn't set up. Check Signing & Capabilities in Xcode (see the README).",
+            if !model.sharingReady {
+                Label("Mirroring can't start: this build isn't signed with a team. Choose your team under Signing & Capabilities in Xcode (see the README).",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote).foregroundStyle(.orange)
             }

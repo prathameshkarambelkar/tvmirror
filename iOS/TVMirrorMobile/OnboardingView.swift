@@ -195,8 +195,8 @@ struct OnboardingView: View {
                 Bullet(icon: "2.circle.fill", text: "Tap **Start Broadcast**. After a 3-second countdown your screen appears on the TV.")
                 Bullet(icon: "stop.circle.fill", text: "To stop, tap the red indicator at the top of the screen, or **Stop Mirroring** in this app.")
                 Bullet(icon: "speaker.wave.2.fill", text: "Sound comes from apps (videos, music, games). Some video apps block screen sharing and show black.")
-                if !model.appGroupReady {
-                    Bullet(icon: "exclamationmark.triangle.fill", text: "This build's App Group isn't set up, so mirroring won't start. Check signing in Xcode (see the README).")
+                if !model.sharingReady {
+                    Bullet(icon: "exclamationmark.triangle.fill", text: "This build isn't signed with a team, so mirroring won't start. Choose your team under Signing & Capabilities in Xcode (see the README).")
                         .foregroundStyle(.orange)
                 }
             }
