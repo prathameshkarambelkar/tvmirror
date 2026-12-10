@@ -119,9 +119,10 @@ struct OnboardingView: View {
 
     private var chooseTV: some View {
         StepPage(icon: "tv.badge.wifi", title: "Choose your TV",
-                 text: model.tvs.isEmpty ? "Looking for TVs on your Wi-Fi…" : "Tap the TV to mirror to.") {
+                 text: model.searching && model.tvs.isEmpty ? "Looking for TVs on your Wi-Fi…"
+                    : model.tvs.isEmpty ? "No TV found yet." : "Tap the TV to mirror to.") {
             VStack(spacing: 10) {
-                ScrollView {
+                if !model.tvs.isEmpty { ScrollView {
                     VStack(spacing: 8) {
                         ForEach(model.tvs) { tv in
                             Button { model.choose(tv) } label: {
@@ -143,14 +144,14 @@ struct OnboardingView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 260)
+                .frame(maxHeight: 260) }
 
                 if model.searching {
                     ProgressView()
                 } else {
                     HStack(spacing: 20) {
                         Button { Task { await model.refreshTVs() } } label: { Label("Search Again", systemImage: "arrow.clockwise") }
-                        Button { model.addTVError = nil; showAddTV = true } label: { Label("Add by IP", systemImage: "plus") }
+                        Button { model.addTVError = nil; address = ""; showAddTV = true } label: { Label("Add by IP", systemImage: "plus") }
                     }
                     .font(.subheadline)
                 }
