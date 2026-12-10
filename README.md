@@ -4,11 +4,11 @@
 
 Mirror your Mac's screen, or a single window, to a smart TV over Wi-Fi, with sound.
 
-Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play media from the network" feature built into many TVs. TVMirror uses that: it captures your screen, encodes it on the Mac's hardware video encoder, and streams it to the TV. No dongle, nothing to install on the TV, and no ffmpeg.
+Lots of TVs can't do AirPlay but do support **DLNA**, the "play media from the network" feature built into many TVs, or **Google Cast** (Chromecast, Android TV / Google TV). TVMirror uses either: it captures your screen, encodes it on the Mac's hardware video encoder, and streams it to the TV. No dongle, nothing to install on the TV, and no ffmpeg.
 
 ## Features
 
-- **Finds TVs automatically** on your network (DLNA / UPnP media renderers), remembers them, and lets you **add a TV by IP address** when it doesn't show up.
+- **Finds TVs automatically** on your network (DLNA / UPnP media renderers and Google Cast devices), remembers them, and lets you **add a TV by IP address** when it doesn't show up.
 - **Works with picky TVs.** Asks the TV which formats it accepts and retries the ways TVs differ (format name, metadata, a busy player). A **Compatibility mode** sends simpler video for older TVs.
 - **Mirror the whole screen or one window.** To show a browser tab, pick the browser's window.
 - **Sound on the TV.** Captures the Mac's own audio, no extra driver needed. Can be turned off.
@@ -21,7 +21,11 @@ Lots of TVs can't do AirPlay or Chromecast but do support **DLNA**, the "play me
 ## Requirements
 
 - macOS 14 Sonoma or later
-- A TV (or other device) with DLNA / UPnP AV "media renderer" support, on the same network. Many LG, Samsung, Sony, Philips, TCL and budget smart TVs have it. TVs that only support Chromecast, AirPlay or Roku casting won't work. If your TV shows up in TVMirror, it works.
+- A TV (or other device) on the same network with either:
+  - DLNA / UPnP AV "media renderer" support. Many LG, Samsung, Sony, Philips, TCL and budget smart TVs have it.
+  - Google Cast: a Chromecast, or a TV with Chromecast built in (Android TV / Google TV).
+
+  AirPlay-only TVs (and Apple TV) aren't supported. Use Screen Mirroring in Control Center for those; TVMirror tells you when it sees one. Roku casting isn't supported either. If your TV shows up in TVMirror, it works.
 - Apple Silicon or Intel Mac
 
 ## Download
@@ -84,6 +88,8 @@ In short, the Mac turns your screen into a live video, hosts it like a tiny webs
 4. **Serve.** A small HTTP server on the Mac offers that stream at a link.
 5. **Remote control.** SSDP finds the TV on the network, and a UPnP AVTransport call tells it to play the link. The TV's own player then pulls the video from the Mac.
 
+For Google Cast devices, the stream is cut into 1-second HLS segments instead. TVMirror finds the device over Bonjour, opens Google's Default Media Receiver on it (Cast protocol over TLS), and has it play the HLS playlist.
+
 - **Steady clock.** Video frames and audio packets come from one clock, so they can't drift apart. A still screen repeats its last frame, so the TV never runs dry.
 - **"Endless file" trick.** Many TV players buffer a few MB, hang up, and expect to resume like a normal file. TVMirror presents the live stream as a huge seekable file: resume requests rejoin the live stream at the next keyframe, and checks at the "end of the file" get a valid tail so the player starts at once.
 - **No backlog.** A slow viewer skips ahead to the next keyframe instead of falling further behind.
@@ -92,13 +98,15 @@ Code layout:
 
 | Path | What's there |
 | --- | --- |
-| `Sources/MirrorCore/Discovery.swift` | SSDP search and device descriptions |
+| `Sources/MirrorCore/Discovery.swift` | SSDP search, device descriptions, Cast and AirPlay lookup |
+| `Sources/MirrorCore/Bonjour.swift` | Bonjour browsing for Cast and AirPlay devices |
 | `Sources/MirrorCore/RendererControl.swift` | UPnP AVTransport SOAP calls |
+| `Sources/MirrorCore/CastControl.swift` | Google Cast protocol (TLS + protobuf) |
 | `Sources/MirrorCore/ScreenCapture.swift` | ScreenCaptureKit capture, sources, audio ring buffer |
 | `Sources/MirrorCore/VideoEncoder.swift` | VideoToolbox H.264 → Annex B |
 | `Sources/MirrorCore/AudioEncoder.swift` | AudioToolbox AAC → ADTS |
 | `Sources/MirrorCore/TSMuxer.swift` | MPEG-TS muxer |
-| `Sources/MirrorCore/StreamServer.swift` | HTTP server with the seekable-file behaviour |
+| `Sources/MirrorCore/StreamServer.swift` | HTTP server: seekable-file stream for DLNA, HLS for Cast |
 | `Sources/MirrorCore/MirrorSession.swift` | Ties it all together |
 | `Sources/TVMirror/` | SwiftUI app |
 | `Sources/tvmirror-cli/` | Command-line tool |
@@ -106,7 +114,7 @@ Code layout:
 ## Limitations
 
 - **Protected video shows black.** Streaming services such as Prime Video and Netflix block screen capture of their video on purpose (DRM). This affects every screen recorder. Use the TV's own app or an HDMI cable for those.
-- **There's some delay**, usually 1–3 seconds, mostly from the TV's own buffering, which no sender can switch off. Fine for films and slides, not for games.
+- **There's some delay**, usually 1–3 seconds over DLNA and 3–5 seconds over Google Cast, mostly from the TV's own buffering, which no sender can switch off. Fine for films and slides, not for games.
 - **Miracast "screen mirroring" modes** on TVs need Wi-Fi Direct, which macOS doesn't offer. TVMirror uses DLNA instead.
 - Tested mainly on an MStar-based "Smart TV" with a GStreamer player. Other DLNA TVs should work; reports are welcome.
 
