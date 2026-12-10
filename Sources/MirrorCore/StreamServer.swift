@@ -1,7 +1,8 @@
 import Foundation
 import Network
 
-/// Serves the live MPEG-TS stream over HTTP to the TV.
+/// Serves the live MPEG-TS stream over HTTP to the TV: as one endless "file" for DLNA
+/// TVs, and as short HLS segments (`/live.m3u8`) for Google Cast devices.
 ///
 /// Many TV players treat an endless stream badly: they buffer a few MB, hang
 /// up, and never return. So the stream is presented as a huge seekable file
@@ -9,6 +10,7 @@ import Network
 /// the next keyframe; "end of file" probes get harmless null packets.
 public final class StreamServer: @unchecked Sendable {
     public static let path = "/stream.ts"
+    public static let playlistPath = "/live.m3u8"
     static let fakeSize: Int64 = 50 * 1024 * 1024 * 1024
     /// Drop to the next keyframe rather than let a slow client build up delay.
     static let maxQueuedBytes = 1_500_000
@@ -26,6 +28,15 @@ public final class StreamServer: @unchecked Sendable {
         set { queue.sync { _contentType = newValue } }
     }
     public private(set) var port: UInt16 = 0
+
+    // HLS (server queue only): segments are cut at keyframes, about one a second.
+    private struct Segment { let seq: Int; let seconds: Double; let data: Data }
+    private var segments: [Segment] = []
+    private var building = Data()
+    private var buildingStart: UInt64?
+    private var nextSeq = 0
+    private var lastHLSRequest: DispatchTime?
+    private var hlsJoined = false
 
     // Stats and padding bookkeeping (server queue only).
     private var bytesBroadcast: Int64 = 0
@@ -83,20 +94,60 @@ public final class StreamServer: @unchecked Sendable {
     public func stop() {
         queue.sync {
             padTimer?.cancel(); padTimer = nil
+            segments.removeAll(); building = Data(); buildingStart = nil
             for c in clients.values { c.conn.cancel() }
             clients.removeAll()
             listener?.cancel(); listener = nil
         }
     }
 
-    public var viewerCount: Int { queue.sync { clients.count } }
+    public var viewerCount: Int {
+        queue.sync {
+            let hls = lastHLSRequest.map { DispatchTime.now().uptimeNanoseconds - $0.uptimeNanoseconds < 5_000_000_000 } ?? false
+            return clients.count + (hls ? 1 : 0)
+        }
+    }
+    /// Complete HLS segments ready to serve.
+    public var segmentCount: Int { queue.sync { segments.count } }
     public var totalBytes: Int64 { queue.sync { bytesBroadcast } }
 
     // MARK: - Broadcasting
 
-    /// Send muxed TS data to every viewer. `keyframe` marks a clean join point.
-    public func broadcast(_ data: Data, keyframe: Bool) {
-        queue.async { self.send(data, keyframe: keyframe, isPadding: false) }
+    /// Send muxed TS data to every viewer. `keyframe` marks a clean join point; `pts90k`
+    /// (video only) times the HLS segments.
+    public func broadcast(_ data: Data, keyframe: Bool, pts90k: UInt64? = nil) {
+        queue.async {
+            self.segment(data, keyframe: keyframe, pts: pts90k)
+            self.send(data, keyframe: keyframe, isPadding: false)
+        }
+    }
+
+    private func segment(_ data: Data, keyframe: Bool, pts: UInt64?) {
+        if keyframe, let pts {
+            if let start = buildingStart {
+                let seconds = Double(pts &- start) / 90_000
+                if seconds >= 0.9 {
+                    segments.append(Segment(seq: nextSeq, seconds: seconds, data: building))
+                    nextSeq += 1
+                    if segments.count > 12 { segments.removeFirst(segments.count - 12) }
+                    building = Data()
+                    buildingStart = pts
+                }
+            } else {
+                buildingStart = pts
+            }
+        }
+        guard buildingStart != nil else { return }      // nothing before the first keyframe
+        building.append(data)
+    }
+
+    private func playlist() -> String {
+        let live = segments.suffix(6)
+        let target = max(2, Int((live.map(\.seconds).max() ?? 1).rounded(.up)))
+        var m = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:\(target)\n"
+            + "#EXT-X-MEDIA-SEQUENCE:\(live.first?.seq ?? 0)\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        for seg in live { m += String(format: "#EXTINF:%.3f,\n", seg.seconds) + "seg/\(seg.seq).ts\n" }
+        return m
     }
 
     private func send(_ data: Data, keyframe: Bool, isPadding: Bool) {
@@ -193,6 +244,36 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
         Log.debug("\(method) \(target) range=\(headers["range"] ?? "-") ua=\(headers["user-agent"] ?? "-")")
+
+        let cors = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n"
+        if method == "OPTIONS" {
+            respond(conn, "HTTP/1.1 204 No Content\r\n\(cors)Access-Control-Allow-Methods: GET, HEAD\r\n"
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n", close: true)
+            return
+        }
+        if target.hasPrefix(Self.playlistPath) || target.hasPrefix("/seg/"), method == "GET" || method == "HEAD" {
+            let body: Data?, type: String
+            if target.hasPrefix(Self.playlistPath) {
+                body = Data(playlist().utf8); type = "application/vnd.apple.mpegurl"
+            } else {
+                let n = Int(target.dropFirst(5).split(separator: ".").first ?? "")
+                body = segments.first { $0.seq == n }?.data; type = "video/mp2t"
+            }
+            if !hlsJoined {
+                hlsJoined = true
+                Log.write("TV connected from \(endpointHost(conn)) (HLS)")
+                onViewerJoined?()
+            }
+            lastHLSRequest = .now()
+            guard let body else {
+                respond(conn, "HTTP/1.1 404 Not Found\r\n\(cors)Content-Length: 0\r\nConnection: close\r\n\r\n", close: true)
+                return
+            }
+            let h = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(cors)"
+                + "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            respond(conn, h, body: method == "HEAD" ? Data() : body, close: true)
+            return
+        }
 
         guard target.hasPrefix(Self.path), method == "GET" || method == "HEAD" else {
             respond(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", close: true)
