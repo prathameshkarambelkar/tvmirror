@@ -24,6 +24,11 @@ struct ContentView: View {
                     Button { model.addTVError = nil; showAddTV = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add a TV by IP address")
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { model.showSetupAgain() } label: { Image(systemName: "questionmark.circle") }
+                        .accessibilityLabel("Setup guide")
+                        .disabled(model.isMirroring)
+                }
             }
             .alert("Add a TV", isPresented: $showAddTV) {
                 TextField("192.168.1.20", text: $address)
@@ -34,6 +39,14 @@ struct ContentView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Enter the TV's IP address. You'll find it in the TV's network settings.")
+            }
+            .fullScreenCover(isPresented: Binding(get: { !model.onboarded }, set: { _ in })) {
+                OnboardingView { startNow in
+                    guard startNow else { return }
+                    // Let the setup screen close before iOS shows its broadcast sheet.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { picker.open() }
+                }
+                .environmentObject(model)
             }
             .overlay(alignment: .topLeading) {
                 // The system broadcast picker, invisible; our Start button opens it.
@@ -46,6 +59,11 @@ struct ContentView: View {
 
     private var statusSection: some View {
         Section {
+            if !model.appGroupReady {
+                Label("Mirroring can't start: this build's App Group isn't set up. Check Signing & Capabilities in Xcode (see the README).",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
             VStack(spacing: 14) {
                 Image(systemName: model.isMirroring ? "tv.inset.filled" : "tv")
                     .font(.system(size: 54, weight: .light))
@@ -132,9 +150,7 @@ struct ContentView: View {
                 if model.localNetworkBlocked {
                     Text("iOS is blocking TVMirror from finding TVs. Turn on Local Network for TVMirror in Settings, then search again.")
                         .foregroundStyle(.orange)
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                    }
+                    Button("Open Settings") { model.openSettings() }
                 } else if !model.airPlayOnlyDevices.isEmpty {
                     Text("\(model.airPlayOnlyDevices.joined(separator: ", ")) only supports AirPlay. Use Screen Mirroring in Control Center for it.")
                 }

@@ -10,11 +10,12 @@ struct TVMirrorMobileApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
-                .task { await model.refreshTVs() }
+                // Before setup, searching would show the Local Network prompt unexplained.
+                .task { if model.onboarded { await model.refreshTVs() } }
                 .onChange(of: phase) { _, now in
                     if now == .active {
                         model.startPolling()
-                        if !model.isMirroring { Task { await model.refreshTVs() } }
+                        if model.onboarded && !model.isMirroring { Task { await model.refreshTVs() } }
                     } else {
                         model.stopPolling()
                     }
