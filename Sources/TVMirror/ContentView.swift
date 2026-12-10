@@ -59,9 +59,9 @@ struct ContentView: View {
             } else if let tv = model.currentTV {
                 Text([tv.host, tv.manufacturer, tv.model].filter { !$0.isEmpty }.joined(separator: " · "))
                     .foregroundStyle(.secondary)
-            } else if !model.castOnlyDevices.isEmpty {
-                Text("Found \(model.castOnlyDevices.joined(separator: ", ")), which only supports Chromecast. "
-                     + "TVMirror needs DLNA. If your TV isn't listed, click + and enter its IP address.")
+            } else if !model.airPlayOnlyDevices.isEmpty {
+                Text("\(model.airPlayOnlyDevices.joined(separator: ", ")) only supports AirPlay. To use it, "
+                     + "click Screen Mirroring in Control Center instead. If your TV isn't listed, click + and enter its IP address.")
                     .foregroundStyle(.secondary)
             } else if model.tvs.isEmpty && !model.searching {
                 Text("Not listed? Click + and enter the TV's IP address (in the TV's network settings).")

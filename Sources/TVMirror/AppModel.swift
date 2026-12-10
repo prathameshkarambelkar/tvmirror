@@ -29,12 +29,17 @@ enum Phase: Equatable { case idle, starting, running, stopping }
 @MainActor
 final class AppModel: ObservableObject {
     @Published var tvs: [Renderer] = []
-    @Published var selectedTV: String? { didSet { defaults.set(tvName(selectedTV), forKey: "tv") } }
+    @Published var selectedTV: String? {
+        didSet {
+            defaults.set(tvName(selectedTV), forKey: "tv")
+            defaults.set(selectedTV, forKey: "tvID")
+        }
+    }
     @Published var searching = false
     /// macOS is blocking network discovery for this app (Local Network permission off).
     @Published var localNetworkBlocked = false
     /// Devices that only support Chromecast (found, but TVMirror can't use them).
-    @Published var castOnlyDevices: [String] = []
+    @Published var airPlayOnlyDevices: [String] = []
     @Published var addingTV = false
     @Published var addTVError: String?
 
@@ -107,9 +112,15 @@ final class AppModel: ObservableObject {
 
     private func tvName(_ id: String?) -> String? { tvs.first { $0.id == id }?.name }
 
-    /// The TV's name, plus its address when two TVs share a name ("Smart TV" is common).
+    /// The TV's name, plus how it's reached when the same TV is listed twice (DLNA and
+    /// Google Cast), and its address when two TVs share a name ("Smart TV" is common).
     func label(for tv: Renderer) -> String {
-        tvs.filter { $0.name == tv.name }.count > 1 ? "\(tv.name) (\(tv.host))" : tv.name
+        var label = tv.name
+        if tvs.contains(where: { $0.id != tv.id && ($0.host == tv.host || $0.name == tv.name) && $0.isCast != tv.isCast }) || tv.isCast {
+            label += " — \(tv.protocolName)"
+        }
+        if tvs.contains(where: { $0.name == tv.name && $0.host != tv.host }) { label += " (\(tv.host))" }
+        return label
     }
 
     /// Description URLs and addresses of TVs used or added before. Probed directly on every
@@ -120,9 +131,13 @@ final class AppModel: ObservableObject {
     }
 
     private func remember(_ tv: Renderer) {
-        var list = knownTVs.filter { URL(string: $0)?.host != tv.host && $0 != tv.host }
+        var list = knownTVs.filter { entry in
+            let url = URL(string: entry)
+            let sameKind = (url?.scheme == "cast") == tv.isCast
+            return !(sameKind && url?.host == tv.host) && entry != tv.host
+        }
         list.append(tv.location.absoluteString)
-        list.append(tv.host)          // the port can change when the TV restarts
+        if !tv.isCast { list.append(tv.host) }   // the port can change when the TV restarts
         knownTVs = list
     }
 
@@ -140,7 +155,7 @@ final class AppModel: ObservableObject {
         let found = await Discovery.probe(host: host)
         addingTV = false
         guard let found else {
-            addTVError = "No DLNA TV answered at \(host). Check the address, and that the TV is on."
+            addTVError = "No TV answered at \(host) (DLNA or Google Cast). Check the address, and that the TV is on."
             return
         }
         remember(found)
@@ -162,12 +177,12 @@ final class AppModel: ObservableObject {
         status = "Looking for TVs…"
         let found = await Discovery.find(timeout: 3, alsoTry: knownTVs)
         localNetworkBlocked = found.isEmpty && Discovery.localNetworkBlocked
-        castOnlyDevices = Discovery.castOnlyDevices
+        airPlayOnlyDevices = Discovery.airPlayOnlyDevices
         tvs = found
         searching = false
         if selectedTV == nil || !found.contains(where: { $0.id == selectedTV }) {
-            let remembered = defaults.string(forKey: "tv")
-            selectedTV = (found.first { $0.name == remembered } ?? found.first)?.id
+            let id = defaults.string(forKey: "tvID"), name = defaults.string(forKey: "tv")
+            selectedTV = (found.first { $0.id == id } ?? found.first { $0.name == name } ?? found.first)?.id
         }
         if phase == .idle {
             status = localNetworkBlocked ? "TVMirror isn't allowed to search the network."

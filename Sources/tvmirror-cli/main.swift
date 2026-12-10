@@ -2,11 +2,12 @@ import Foundation
 import MirrorCore
 
 let usage = """
-tvmirror-cli — mirror your Mac to a DLNA smart TV
+tvmirror-cli — mirror your Mac to a smart TV (DLNA or Google Cast)
 
   tvmirror-cli [options]
     --tv <ip|name>        TV to use (default: first one found). An IP also works for
                           TVs that don't show up in the search.
+    --cast | --dlna       when a TV supports both, use Google Cast or DLNA (default DLNA)
     --window <text>       mirror the first window whose title/app contains <text>
     --display <n>         mirror display n (default 1)
     --res 720p|1080p      output resolution (default 1080p)
@@ -42,20 +43,27 @@ let mbps = Double(value("--mbps") ?? "10") ?? 10
 let noAudio = flag("--no-audio"), fit = flag("--fit"), noLL = flag("--no-low-latency")
 let noCursor = flag("--no-cursor"), list = flag("--list"), stopOnly = flag("--stop")
 let compat = flag("--compat")
+let onlyCast = flag("--cast"), onlyDLNA = flag("--dlna")
 let serveOnly = flag("--serve-only")   // testing: stream without telling the TV
 if !args.isEmpty { fail("Unknown option: \(args[0])\n\n\(usage)") }
 
 print("Looking for TVs…")
 // An IP given with --tv is also probed directly, for TVs that don't answer the search.
-let tvs = await Discovery.find(timeout: 4, alsoTry: tvArg.map { [$0] } ?? [])
+var tvs = await Discovery.find(timeout: 4, alsoTry: tvArg.map { [$0] } ?? [])
+if let tvArg, Discovery.hostOnly(tvArg) != nil, !tvs.contains(where: { $0.host == tvArg && $0.isCast }),
+   await CastControl.probe(host: tvArg) {
+    tvs.append(Discovery.castRenderer(host: tvArg, port: 8009, name: "Cast device at \(tvArg)"))
+}
+if onlyCast { tvs = tvs.filter(\.isCast) } else if onlyDLNA { tvs = tvs.filter { !$0.isCast } }
+else { tvs = tvs.filter { tv in !tv.isCast || !tvs.contains { !$0.isCast && $0.host == tv.host } } + tvs.filter { tv in tv.isCast && tvs.contains { !$0.isCast && $0.host == tv.host } } }
 let sources = try? await CaptureSource.available()
 
 if list {
-    print("\nTVs:"); tvs.forEach { print("  \($0.name)  (\($0.host))") }
+    print("\nTVs:"); tvs.forEach { print("  \($0.name)  (\($0.host), \($0.protocolName))") }
     if tvs.isEmpty {
         print(Discovery.localNetworkBlocked ? "  none (Local Network access is blocked for this app)" : "  none found")
     }
-    for name in Discovery.castOnlyDevices { print("  (\(name) only supports Chromecast, which tvmirror can't use)") }
+    for name in Discovery.airPlayOnlyDevices { print("  (\(name) only supports AirPlay: use Screen Mirroring in Control Center)") }
     if let sources {
         print("\nDisplays:"); sources.displays.enumerated().forEach { print("  \($0 + 1). \($1.title) \($1.detail)") }
         print("\nWindows:"); sources.windows.forEach { print("  \($0.label)") }
@@ -74,9 +82,13 @@ if let tvArg {
     guard let t = tvs.first else { fail("No TV found. Is it on, and on the same Wi-Fi?") }
     tv = t
 }
-print("TV: \(tv.name) (\(tv.host))")
+print("TV: \(tv.name) (\(tv.host), \(tv.protocolName))")
 
-if stopOnly { await RendererControl(tv).stop(); print("Stopped."); exit(0) }
+if stopOnly {
+    if tv.isCast { await CastControl(host: tv.host, port: UInt16(tv.controlURL.port ?? 8009)).stop() }
+    else { await RendererControl(tv).stop() }
+    print("Stopped."); exit(0)
+}
 
 guard let sources else { fail("Screen capture isn't allowed. Grant Screen Recording permission to this terminal app.") }
 var source: CaptureSource.Kind
