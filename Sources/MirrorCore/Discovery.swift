@@ -37,6 +37,16 @@ public enum Discovery {
     /// TVs). TVMirror can't stream to them, but macOS Screen Mirroring can. Names.
     public nonisolated(unsafe) static var airPlayOnlyDevices: [String] = []
 
+    /// Also ask every address on the local /24 directly. iOS blocks multicast without a
+    /// special entitlement, but unicast searches are allowed (UPnP 1.1 TVs answer them).
+    public nonisolated(unsafe) static var sweepSubnet: Bool = {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }()
+
     /// What we ask for. TVs differ in which of these they answer.
     static let searchTargets = [
         "urn:schemas-upnp-org:device:MediaRenderer:1",
@@ -51,7 +61,8 @@ public enum Discovery {
         async let airPlay = Bonjour.browse("_airplay._tcp", timeout: min(timeout, 2.5))
         let replies: [Reply] = await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async {
-                c.resume(returning: search(timeout: timeout, unicastHosts: alsoTry.compactMap(hostOnly)))
+                c.resume(returning: search(timeout: timeout, unicastHosts: alsoTry.compactMap(hostOnly),
+                                           sweep: sweepSubnet ? localSubnetHosts() : []))
             }
         }
         var locations = replies.map(\.location)
@@ -149,7 +160,7 @@ public enum Discovery {
 
     /// M-SEARCH on every network interface (Wi-Fi, Ethernet; a VPN can otherwise grab
     /// multicast), repeated a few times for slow or sleepy TVs, plus unicast to known hosts.
-    static func search(timeout: TimeInterval, unicastHosts: [String]) -> [Reply] {
+    static func search(timeout: TimeInterval, unicastHosts: [String], sweep: [String] = []) -> [Reply] {
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return [] }
         defer { close(fd) }
@@ -183,6 +194,7 @@ public enum Discovery {
                 for st in searchTargets { send(st, to: "239.255.255.250") }
             }
             for h in unicastHosts { for st in searchTargets.prefix(3) { send(st, to: h) } }
+            for h in sweep { for st in searchTargets.prefix(2) { send(st, to: h) } }
         }
 
         var replies: [Reply] = []
@@ -212,6 +224,19 @@ public enum Discovery {
         return replies
     }
 
+    /// Every other address in this device's /24 on each local network (Wi-Fi, Ethernet).
+    static func localSubnetHosts() -> [String] {
+        var out: [String] = []
+        for a in multicastInterfaces() {
+            let ip = UInt32(bigEndian: a.s_addr)
+            let base = ip & 0xFFFF_FF00
+            for i in 1...254 where base | UInt32(i) != ip {
+                out.append(String(cString: inet_ntoa(in_addr(s_addr: (base | UInt32(i)).bigEndian))))
+            }
+        }
+        return out
+    }
+
     /// IPv4 addresses of interfaces that are up, not loopback, and can multicast.
     static func multicastInterfaces() -> [in_addr] {
         var list: UnsafeMutablePointer<ifaddrs>?
@@ -223,7 +248,8 @@ public enum Discovery {
             guard let sa = p.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET),
                   f & IFF_UP != 0, f & IFF_LOOPBACK == 0, f & IFF_MULTICAST != 0 else { continue }
             let name = String(cString: p.pointee.ifa_name)
-            if name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") { continue }  // VPNs, AirDrop
+            // VPNs, AirDrop, cellular, hotspot internals
+            if ["utun", "awdl", "llw", "pdp_ip", "ipsec", "bridge", "ap"].contains(where: name.hasPrefix) { continue }
             let a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             if !out.contains(where: { $0.s_addr == a.s_addr }) { out.append(a) }
         }
