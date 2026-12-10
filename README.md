@@ -2,7 +2,7 @@
 
 # TVMirror
 
-Mirror your Mac's screen, or a single window, to a smart TV over Wi-Fi, with sound.
+Mirror your Mac's screen, or a single window, to a smart TV over Wi-Fi, with sound. There's also an [iPhone and iPad app](#iphone-and-ipad).
 
 Lots of TVs can't do AirPlay but do support **DLNA**, the "play media from the network" feature built into many TVs, or **Google Cast** (Chromecast, Android TV / Google TV). TVMirror uses either: it captures your screen, encodes it on the Mac's hardware video encoder, and streams it to the TV. No dongle, nothing to install on the TV, and no ffmpeg.
 
@@ -76,6 +76,28 @@ dist/tvmirror-cli --stop                          # tell the TV to stop
 
 Run `tvmirror-cli --help` for every option. The terminal app you run it from needs Screen Recording permission.
 
+## iPhone and iPad
+
+The `iOS/` folder has an iPhone and iPad app that mirrors the whole screen, with the sound of the app you're using, to the same TVs (DLNA or Google Cast).
+
+It works like this. iOS only lets apps capture the screen through a **Broadcast Upload Extension**. You pick a TV in the app and tap **Start Mirroring**; iOS asks you to confirm (**Start Broadcast**). The extension then gets the screen and app audio, and runs the same encoder, stream server and TV control as the Mac app. Rotation is handled: the picture is turned upright and centred with black bars.
+
+There's no App Store build, so you install it from Xcode with your own Apple ID:
+
+1. Install Xcode, and the iOS platform (Xcode › Settings › Components).
+2. Open `iOS/TVMirrorMobile.xcodeproj`.
+3. Select the project, then the **Build Settings** tab, and set **TVM_BUNDLE_PREFIX** to something unique to you, like `com.yourname.tvmirror`. App IDs must be unique across all Apple accounts.
+4. For each of the two targets (**TVMirror** and **Broadcast**), open **Signing & Capabilities** and choose your team. A free Apple ID ("Personal Team") works.
+5. Connect your iPhone or iPad, choose it as the run destination, and press Run. On the device, allow the developer profile in Settings › General › VPN & Device Management, and turn on Developer Mode if asked.
+
+With a free Apple ID the app stops opening after 7 days; run it from Xcode again to renew it. A paid developer account lasts a year.
+
+Notes:
+- **Finding TVs:** iOS blocks the usual network-wide TV search (multicast) unless Apple grants a special entitlement. Instead, TVMirror asks every address on your Wi-Fi network directly, and finds Google Cast devices over Bonjour. If a TV still doesn't appear, tap **+** and enter its IP address.
+- **Allow Local Network** when iOS asks, or TVMirror can't reach the TV.
+- **Sound** comes from apps (videos, music, games), not the microphone. Apps that block screen recording (Netflix, Prime Video and other DRM video) show black, as on the Mac.
+- The phone has to stay on the same Wi-Fi. Locking the screen stops the broadcast.
+
 ## How it works
 
 <p align="center"><img src="docs/how-it-works.svg" width="680" alt="How TVMirror works: the Mac grabs the screen and sound, shrinks them, packs them into one stream and serves it from a tiny web server; a remote-control part finds the TV and tells it to play that link."></p>
@@ -110,6 +132,9 @@ Code layout:
 | `Sources/MirrorCore/MirrorSession.swift` | Ties it all together |
 | `Sources/TVMirror/` | SwiftUI app |
 | `Sources/tvmirror-cli/` | Command-line tool |
+| `iOS/TVMirrorMobile/` | iPhone and iPad app: TV list, settings, Start button |
+| `iOS/Broadcast/` | Broadcast Upload Extension: screen and app audio from ReplayKit to the stream |
+| `iOS/Shared/` | Settings and status shared by the app and the extension (App Group) |
 
 ## Limitations
 
