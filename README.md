@@ -80,6 +80,8 @@ Run `tvmirror-cli --help` for every option. The terminal app you run it from nee
 
 The `iOS/` folder has an iPhone and iPad app that mirrors the whole screen, with the sound of the app you're using, to the same TVs (DLNA or Google Cast).
 
+The first time you open it, a short setup guide asks for the Local Network permission (and checks it's on), finds your TV, and shows how starting and stopping works. Tap **?** to see it again.
+
 It works like this. iOS only lets apps capture the screen through a **Broadcast Upload Extension**. You pick a TV in the app and tap **Start Mirroring**; iOS asks you to confirm (**Start Broadcast**). The extension then gets the screen and app audio, and runs the same encoder, stream server and TV control as the Mac app. Rotation is handled: the picture is turned upright and centred with black bars.
 
 There's no App Store build, so you install it from Xcode with your own Apple ID:
@@ -94,7 +96,7 @@ With a free Apple ID the app stops opening after 7 days; run it from Xcode again
 
 Notes:
 - **Finding TVs:** iOS blocks the usual network-wide TV search (multicast) unless Apple grants a special entitlement. Instead, TVMirror asks every address on your Wi-Fi network directly, and finds Google Cast devices over Bonjour. If a TV still doesn't appear, tap **+** and enter its IP address.
-- **Allow Local Network** when iOS asks, or TVMirror can't reach the TV.
+- **Allow Local Network** when the setup guide asks, or TVMirror can't reach the TV. If you said no, the guide sends you to Settings and notices when you turn it on.
 - **Sound** comes from apps (videos, music, games), not the microphone. Apps that block screen recording (Netflix, Prime Video and other DRM video) show black, as on the Mac.
 - The phone has to stay on the same Wi-Fi. Locking the screen stops the broadcast.
 
