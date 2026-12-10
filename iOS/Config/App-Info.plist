@@ -6,6 +6,7 @@
 	<array>
 		<string>_googlecast._tcp</string>
 		<string>_airplay._tcp</string>
+		<string>_tvmirror._tcp</string>
 	</array>
 	<key>TVMAppGroup</key>
 	<string>group.$(TVM_BUNDLE_PREFIX)</string>
