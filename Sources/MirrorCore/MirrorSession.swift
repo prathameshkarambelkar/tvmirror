@@ -44,6 +44,7 @@ public final class MirrorSession: @unchecked Sendable {
     private let muxer: TSMuxer
     private let server = StreamServer()
     private var control: RendererControl?
+    private var cast: CastControl?
 
     private let muxQueue = DispatchQueue(label: "tvmirror.mux", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "tvmirror.video", qos: .userInteractive)
@@ -74,6 +75,8 @@ public final class MirrorSession: @unchecked Sendable {
 
     public func start(on renderer: Renderer, options opts: MirrorOptions, tellTV: Bool = true) async throws {
         var o = opts
+        // Cast players want plain H.264 Main; HLS needs no padding or low-latency tricks.
+        if renderer.isCast { o.compatibility = true }
         if o.compatibility {
             o.fps = min(o.fps, 30)
             o.videoBitrate = min(o.videoBitrate, 8_000_000)
@@ -96,12 +99,13 @@ public final class MirrorSession: @unchecked Sendable {
 
             let video = try H264Encoder(
                 width: o.width, height: o.height, fps: o.fps, bitrate: o.videoBitrate,
-                keyframeSeconds: o.lowLatency ? 1 : 2, compatible: o.compatibility
+                // HLS segments are cut at keyframes: one a second keeps Cast's delay down.
+                keyframeSeconds: o.lowLatency || renderer.isCast ? 1 : 2, compatible: o.compatibility
             ) { [weak self] data, pts, key in
                 guard let self else { return }
                 self.muxQueue.async {
                     let ts = self.muxer.video(data, pts: pts, keyframe: key)
-                    self.server.broadcast(ts, keyframe: key)
+                    self.server.broadcast(ts, keyframe: key, pts90k: pts)
                 }
             }
             Log.debug("encoder low-latency rate control: \(video.lowLatencyMode)")
@@ -123,7 +127,8 @@ public final class MirrorSession: @unchecked Sendable {
             startVideoClock(fps: o.fps)
             startAudioClock()
 
-            let url = URL(string: "http://\(ip):\(server.port)\(StreamServer.path)?s=\(Int(Date().timeIntervalSince1970))")!
+            let path = renderer.isCast ? StreamServer.playlistPath : StreamServer.path
+            let url = URL(string: "http://\(ip):\(server.port)\(path)?s=\(Int(Date().timeIntervalSince1970))")!
             self.url = url
             Log.write("Serving \(url.absoluteString)")
             self.renderer = renderer
@@ -141,6 +146,7 @@ public final class MirrorSession: @unchecked Sendable {
     /// Tell the TV to play the stream, in a format it says it accepts. If it doesn't
     /// answer, it may have restarted on a new port: look for it again and try once more.
     private func playOnTV(_ tv: Renderer, url: URL) async throws {
+        if tv.isCast { return try await playOnCast(tv, url: url) }
         var failure = "The TV didn't answer."
         var tv = tv
         attempts: for attempt in 0..<2 {
@@ -179,6 +185,26 @@ public final class MirrorSession: @unchecked Sendable {
                                   + "or cast input. If it keeps failing, turn on Compatibility mode.")
     }
 
+    /// Google Cast: open the TV's media player on our HLS playlist.
+    private func playOnCast(_ tv: Renderer, url: URL) async throws {
+        // The player gives up on a playlist that's too short; wait for ~3 s of video.
+        for _ in 0..<60 where server.segmentCount < 3 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try checkNotStopped()
+        }
+        let c = cast ?? CastControl(host: tv.host, port: UInt16(tv.controlURL.port ?? 8009))
+        c.onEnded = { why in Log.write("\(tv.name): \(why)") }
+        if let why = await c.play(url, title: "Mac screen") {
+            c.close()
+            cast = nil
+            throw ScreenCapture.error("\(tv.name): \(why) Make sure the TV is on and on the same network. "
+                                      + "If it has a DLNA entry in the list too, try that instead.")
+        }
+        cast = c
+        renderer = tv
+        Log.write("Playing on \(tv.name) over Google Cast")
+    }
+
     /// Some TVs accept the stream but only start reading it after another Play.
     private func watchFirstConnection() {
         Task { [weak self] in
@@ -210,6 +236,7 @@ public final class MirrorSession: @unchecked Sendable {
         guard !stopped.value else { return }
         stopped.value = true
         await control?.stop()
+        await cast?.stop()
         await teardown()
         Log.write("Stopped")
     }
@@ -225,7 +252,8 @@ public final class MirrorSession: @unchecked Sendable {
         await capture?.stop()
         server.stop()
         video?.invalidate()
-        capture = nil; video = nil; aac = nil; control = nil
+        cast?.close()
+        capture = nil; video = nil; aac = nil; control = nil; cast = nil
     }
 
     public func stats() -> MirrorStats {
