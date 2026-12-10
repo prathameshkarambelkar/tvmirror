@@ -21,7 +21,7 @@ struct ContentView: View {
             .refreshable { await model.refreshTVs() }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { model.addTVError = nil; showAddTV = true } label: { Image(systemName: "plus") }
+                    Button { model.addTVError = nil; address = ""; showAddTV = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add a TV by IP address")
                 }
                 ToolbarItem(placement: .topBarLeading) {
