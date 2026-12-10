@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "TVMirror",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
+        .library(name: "MirrorCore", targets: ["MirrorCore"]),
         .executable(name: "TVMirror", targets: ["TVMirror"]),
         .executable(name: "tvmirror-cli", targets: ["tvmirror-cli"]),
     ],

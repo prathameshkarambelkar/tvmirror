@@ -36,6 +36,10 @@ public final class StreamServer: @unchecked Sendable {
     private var buildingStart: UInt64?
     private var nextSeq = 0
     private var lastHLSRequest: DispatchTime?
+    /// Cut HLS segments (Google Cast). Off for DLNA, so no memory is spent on them.
+    public var hlsEnabled = false
+    /// How many finished segments to keep (each ~1 s of video).
+    public nonisolated(unsafe) static var maxSegments = 12
     private var hlsJoined = false
 
     // Stats and padding bookkeeping (server queue only).
@@ -123,13 +127,14 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     private func segment(_ data: Data, keyframe: Bool, pts: UInt64?) {
+        guard hlsEnabled else { return }
         if keyframe, let pts {
             if let start = buildingStart {
                 let seconds = Double(pts &- start) / 90_000
                 if seconds >= 0.9 {
                     segments.append(Segment(seq: nextSeq, seconds: seconds, data: building))
                     nextSeq += 1
-                    if segments.count > 12 { segments.removeFirst(segments.count - 12) }
+                    if segments.count > Self.maxSegments { segments.removeFirst(segments.count - Self.maxSegments) }
                     building = Data()
                     buildingStart = pts
                 }

@@ -2,7 +2,9 @@ import Foundation
 import CoreVideo
 
 public struct MirrorOptions: Sendable, Equatable {
+    #if os(macOS)
     public var source: CaptureSource.Kind
+    #endif
     public var width = 1920
     public var height = 1080
     public var fps = 30
@@ -18,7 +20,11 @@ public struct MirrorOptions: Sendable, Equatable {
     public var compatibility = false
     public var port: UInt16 = 8765
 
+    #if os(macOS)
     public init(source: CaptureSource.Kind) { self.source = source }
+    #else
+    public init() {}
+    #endif
 }
 
 public struct MirrorStats: Sendable {
@@ -37,7 +43,7 @@ public struct MirrorStats: Sendable {
 
 /// Capture -> H.264/AAC -> MPEG-TS -> HTTP, and the TV told to play it.
 public final class MirrorSession: @unchecked Sendable {
-    private var capture: ScreenCapture?
+    private var capture: FrameSource?
     private var video: H264Encoder?
     private var aac: AACEncoder?
     private var ring: AudioRing?
@@ -73,7 +79,25 @@ public final class MirrorSession: @unchecked Sendable {
         muxer = TSMuxer(ptsDelayMs: compatibility ? 300 : lowLatency ? 50 : 150)
     }
 
+    #if os(macOS)
+    /// Mirror the display or window in `opts.source` (ScreenCaptureKit).
     public func start(on renderer: Renderer, options opts: MirrorOptions, tellTV: Bool = true) async throws {
+        let ring = opts.audio ? AudioRing() : nil
+        let capture = ScreenCapture(audioRing: ring)
+        capture.onError = { [weak self] e in self?.onError?(e) }
+        try await start(on: renderer, options: opts, source: capture, audioRing: ring, tellTV: tellTV) { o in
+            try await capture.start(o.source, width: o.width, height: o.height, fps: o.fps,
+                                    fill: o.fillScreen, showCursor: o.showCursor)
+        }
+    }
+    #endif
+
+    /// Mirror pictures from any frame source (frames must already be `width`×`height`),
+    /// with sound from `audioRing` (48 kHz stereo float). `prepare` runs first, with the
+    /// final options, to start the source.
+    public func start(on renderer: Renderer, options opts: MirrorOptions, source: FrameSource,
+                      audioRing: AudioRing?, tellTV: Bool = true,
+                      prepare: ((MirrorOptions) async throws -> Void)? = nil) async throws {
         var o = opts
         // Cast players want plain H.264 Main; HLS needs no padding or low-latency tricks.
         if renderer.isCast { o.compatibility = true }
@@ -85,16 +109,12 @@ public final class MirrorSession: @unchecked Sendable {
         Log.write((o.compatibility ? "[compatibility mode] " : "") + "Starting: \(o.width)×\(o.height) @ \(o.fps) fps, \(o.videoBitrate / 1_000_000) Mbps, "
                   + "audio \(o.audio ? "on" : "off"), low latency \(o.lowLatency ? "on" : "off")")
         guard let ip = localIPAddress(towards: renderer.host) else {
-            throw ScreenCapture.error("Can't reach the TV at \(renderer.host). Is it on the same network?")
+            throw MirrorError.make("Can't reach the TV at \(renderer.host). Is it on the same network?")
         }
         do {
-            let ring = o.audio ? AudioRing() : nil
-            self.ring = ring
-            let capture = ScreenCapture(audioRing: ring)
-            capture.onError = { [weak self] e in self?.onError?(e) }
-            self.capture = capture
-            try await capture.start(o.source, width: o.width, height: o.height, fps: o.fps,
-                                    fill: o.fillScreen, showCursor: o.showCursor)
+            self.ring = o.audio ? audioRing : nil
+            self.capture = source
+            try await prepare?(o)
             try checkNotStopped()
 
             let video = try H264Encoder(
@@ -118,6 +138,7 @@ public final class MirrorSession: @unchecked Sendable {
                 video?.requestKeyframe()
                 self?.everConnected = true
             }
+            server.hlsEnabled = renderer.isCast
             try await server.start(preferredPort: o.port)
             try checkNotStopped()
             if o.lowLatency { server.setPadding(bitsPerSecond: max(o.videoBitrate * 2, 16_000_000)) }
@@ -181,7 +202,7 @@ public final class MirrorSession: @unchecked Sendable {
                 if why != "The TV didn't answer." { break attempts }
             }
         }
-        throw ScreenCapture.error("\(tv.name): \(failure) Make sure it's on and not in a screen-mirroring "
+        throw MirrorError.make("\(tv.name): \(failure) Make sure it's on and not in a screen-mirroring "
                                   + "or cast input. If it keeps failing, turn on Compatibility mode.")
     }
 
@@ -197,7 +218,7 @@ public final class MirrorSession: @unchecked Sendable {
         if let why = await c.play(url, title: "Mac screen") {
             c.close()
             cast = nil
-            throw ScreenCapture.error("\(tv.name): \(why) Make sure the TV is on and on the same network. "
+            throw MirrorError.make("\(tv.name): \(why) Make sure the TV is on and on the same network. "
                                       + "If it has a DLNA entry in the list too, try that instead.")
         }
         cast = c
