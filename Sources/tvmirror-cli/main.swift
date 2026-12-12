@@ -15,6 +15,7 @@ tvmirror-cli — mirror your Mac to a smart TV (DLNA or Google Cast)
     --mbps <n>            video bitrate in Mbps (default 10)
     --no-audio            don't send the Mac's sound
     --fit                 show the whole screen with bars instead of filling the TV
+    --crop                window mode: crop the window to 16:9 to fill the TV
     --no-low-latency      larger buffers; smoother on weak Wi-Fi
     --no-cursor           hide the mouse pointer
     --compat              compatibility mode for TVs that show nothing or stutter
@@ -42,7 +43,7 @@ let res = value("--res") ?? "1080p", fps = Int(value("--fps") ?? "30") ?? 30
 let mbps = Double(value("--mbps") ?? "10") ?? 10
 let noAudio = flag("--no-audio"), fit = flag("--fit"), noLL = flag("--no-low-latency")
 let noCursor = flag("--no-cursor"), list = flag("--list"), stopOnly = flag("--stop")
-let compat = flag("--compat")
+let compat = flag("--compat"), cropWindow = flag("--crop")
 let onlyCast = flag("--cast"), onlyDLNA = flag("--dlna")
 let serveOnly = flag("--serve-only")   // testing: stream without telling the TV
 if !args.isEmpty { fail("Unknown option: \(args[0])\n\n\(usage)") }
@@ -109,7 +110,7 @@ var opts = MirrorOptions(source: source)
 opts.fps = fps
 opts.videoBitrate = Int(mbps * 1_000_000)
 opts.audio = !noAudio
-opts.fillScreen = !fit
+if case .window = source { opts.fillScreen = cropWindow } else { opts.fillScreen = !fit }
 opts.lowLatency = !noLL
 opts.showCursor = !noCursor
 opts.compatibility = compat

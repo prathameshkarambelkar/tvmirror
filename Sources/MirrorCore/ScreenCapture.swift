@@ -122,7 +122,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var fill = false
     private var lostSince: Date?               // window mode: when the window went missing
     private var hidden = false                 // window mode: minimized or otherwise not shown
-    private var windowAspect: CGFloat = 0      // window mode: to keep the picture centred
+    private var windowSize: CGSize = .zero     // window mode: to keep the picture centred or cropped
     private var recovering = false
     private var streamDied = false
     private var stopped = false
@@ -178,8 +178,8 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 throw Self.error("That window has closed. Pick another one.")
             }
             appPID = window.owningApplication?.processID ?? 0
-            windowAspect = window.frame.width / max(window.frame.height, 1)
-            cfg.destinationRect = Self.centred(windowAspect, inWidth: width, height: height)
+            windowSize = window.frame.size
+            Self.layOut(cfg, window: windowSize, fill: fill)
             filter = SCContentFilter(desktopIndependentWindow: window)
         }
         self.kind = kind
@@ -277,14 +277,26 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         return CGRect(x: ((W - fw) / 2).rounded(), y: 0, width: fw, height: H)
     }
 
+    /// Window mode: either crop the window's middle to the TV's shape (`fill`), or show
+    /// all of it centred with bars.
+    static func layOut(_ cfg: SCStreamConfiguration, window size: CGSize, fill: Bool) {
+        let tv = CGFloat(cfg.width) / CGFloat(cfg.height)
+        if fill, size.width > 0, size.height > 0 {
+            cfg.sourceRect = crop(size, to: tv)
+            cfg.destinationRect = CGRect(x: 0, y: 0, width: cfg.width, height: cfg.height)
+        } else {
+            cfg.sourceRect = CGRect(origin: .zero, size: size)
+            cfg.destinationRect = centred(size.width / max(size.height, 1), inWidth: cfg.width, height: cfg.height)
+        }
+    }
+
     private func recentre(on id: CGWindowID) {
         guard let b = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?
                 .first?[kCGWindowBounds as String] as? NSDictionary,
               let r = CGRect(dictionaryRepresentation: b), r.height > 0 else { return }
-        let aspect = r.width / r.height
-        guard abs(aspect - windowAspect) > 0.01 else { return }
-        windowAspect = aspect
-        config.destinationRect = Self.centred(aspect, inWidth: config.width, height: config.height)
+        guard abs(r.width - windowSize.width) > 1 || abs(r.height - windowSize.height) > 1 else { return }
+        windowSize = r.size
+        Self.layOut(config, window: r.size, fill: fill)
         stream?.updateConfiguration(config) { e in
             if let e { Log.write("Could not re-centre the window: \(e.localizedDescription)") }
         }
@@ -318,8 +330,8 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         let filter = SCContentFilter(desktopIndependentWindow: next)
         let died = watchQueue.sync { () -> Bool in
-            windowAspect = next.frame.width / max(next.frame.height, 1)
-            config.destinationRect = Self.centred(windowAspect, inWidth: config.width, height: config.height)
+            windowSize = next.frame.size
+            Self.layOut(config, window: windowSize, fill: fill)
             return streamDied
         }
         do {

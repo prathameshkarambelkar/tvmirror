@@ -10,7 +10,7 @@ public struct MirrorOptions: Sendable, Equatable {
     public var fps = 30
     public var videoBitrate = 10_000_000
     public var audio = true
-    /// Displays only: crop to fill the TV instead of showing bars.
+    /// Crop the display or window to the TV's shape (16:9) instead of showing bars.
     public var fillScreen = true
     public var showCursor = true
     /// Shorter keyframe interval, smaller presentation delay and stream padding.

@@ -55,6 +55,8 @@ final class AppModel: ObservableObject {
 
     @Published var audio: Bool { didSet { defaults.set(audio, forKey: "audio") } }
     @Published var fill: Bool { didSet { defaults.set(fill, forKey: "fill") } }
+    /// Window mode's own crop setting (off by default: a window usually isn't TV-shaped).
+    @Published var fillWindow: Bool { didSet { defaults.set(fillWindow, forKey: "fillWindow") } }
     @Published var showCursor: Bool { didSet { defaults.set(showCursor, forKey: "cursor") } }
     @Published var lowLatency: Bool { didSet { defaults.set(lowLatency, forKey: "lowLatency") } }
     @Published var compatibility: Bool { didSet { defaults.set(compatibility, forKey: "compat") } }
@@ -79,6 +81,7 @@ final class AppModel: ObservableObject {
                                      "res": Resolution.p1080.rawValue, "fps": 30, "quality": Quality.high.rawValue])
         audio = defaults.bool(forKey: "audio")
         fill = defaults.bool(forKey: "fill")
+        fillWindow = defaults.bool(forKey: "fillWindow")
         showCursor = defaults.bool(forKey: "cursor")
         lowLatency = defaults.bool(forKey: "lowLatency")
         compatibility = defaults.bool(forKey: "compat")
@@ -243,7 +246,7 @@ final class AppModel: ObservableObject {
         o.fps = fps
         o.videoBitrate = quality.bitrate(for: resolution)
         o.audio = audio
-        o.fillScreen = fill
+        o.fillScreen = sourceMode == .screen ? fill : fillWindow
         o.showCursor = showCursor
         o.lowLatency = lowLatency
         o.compatibility = compatibility

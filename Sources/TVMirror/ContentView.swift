@@ -100,6 +100,9 @@ struct ContentView: View {
                         .buttonStyle(.borderless)
                         .help("Refresh the window list")
                 }
+                Toggle("Fill the TV (crop to 16:9)", isOn: $model.fillWindow)
+                    .help("Crops the middle of the window to the TV's shape, so there are no black bars. "
+                          + "Turn off to see the whole window.")
                 if model.currentSource?.visibility == .hidden {
                     Text("This window is minimized. The TV shows black until you restore it.")
                         .font(.caption).foregroundStyle(.secondary)
