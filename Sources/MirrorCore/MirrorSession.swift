@@ -74,6 +74,8 @@ public final class MirrorSession: @unchecked Sendable {
     public var onError: ((Error) -> Void)?
 
     private var everConnected = false
+    /// Keeps macOS from napping the app (and the Mac from sleeping) while mirroring.
+    private var activity: NSObjectProtocol?
 
     public init(lowLatency: Bool = true, compatibility: Bool = false) {
         muxer = TSMuxer(ptsDelayMs: compatibility ? 300 : lowLatency ? 50 : 150)
@@ -111,6 +113,11 @@ public final class MirrorSession: @unchecked Sendable {
         guard let ip = localIPAddress(towards: renderer.host) else {
             throw MirrorError.make("Can't reach the TV at \(renderer.host). Is it on the same network?")
         }
+        // Without this, App Nap throttles the app as soon as its window is covered (for
+        // example by the window being mirrored), and the TV's picture freezes.
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+            reason: "Mirroring to a TV")
         do {
             self.ring = o.audio ? audioRing : nil
             self.capture = source
@@ -141,7 +148,11 @@ public final class MirrorSession: @unchecked Sendable {
             server.hlsEnabled = renderer.isCast
             try await server.start(preferredPort: o.port)
             try checkNotStopped()
-            if o.lowLatency { server.setPadding(bitsPerSecond: max(o.videoBitrate * 2, 16_000_000)) }
+            if o.lowLatency {
+                // Testing knob: TVMIRROR_PAD_MBPS overrides the padding rate.
+                let pad = ProcessInfo.processInfo.environment["TVMIRROR_PAD_MBPS"].flatMap(Int.init).map { $0 * 1_000_000 }
+                server.setPadding(bitsPerSecond: pad ?? max(o.videoBitrate * 2, 16_000_000))
+            }
 
             t0 = DispatchTime.now().uptimeNanoseconds
             running.value = true
@@ -274,6 +285,7 @@ public final class MirrorSession: @unchecked Sendable {
         server.stop()
         video?.invalidate()
         cast?.close()
+        if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
         capture = nil; video = nil; aac = nil; control = nil; cast = nil
     }
 
