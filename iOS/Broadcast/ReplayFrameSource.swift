@@ -41,7 +41,16 @@ final class ReplayFrameSource: FrameSource, @unchecked Sendable {
         var orientation = CGImagePropertyOrientation.up
         if let n = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
            let o = CGImagePropertyOrientation(rawValue: n.uint32Value) {
-            orientation = o
+            // ReplayKit reports which way the device is turned; to stand the picture upright
+            // the image must be turned the other way, so left and right swap (else landscape
+            // comes out upside down).
+            switch o {
+            case .left: orientation = .right
+            case .right: orientation = .left
+            case .leftMirrored: orientation = .rightMirrored
+            case .rightMirrored: orientation = .leftMirrored
+            default: orientation = o
+            }
         }
         var image = CIImage(cvPixelBuffer: src).oriented(orientation)
         let e = image.extent
