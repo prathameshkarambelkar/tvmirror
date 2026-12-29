@@ -116,6 +116,7 @@ For Google Cast devices, the stream is cut into 1-second HLS segments instead. T
 
 - **Steady clock.** Video frames and audio packets come from one clock, so they can't drift apart. A still screen repeats its last frame, so the TV never runs dry.
 - **"Endless file" trick.** Many TV players buffer a few MB, hang up, and expect to resume like a normal file. TVMirror presents the live stream as a huge seekable file: resume requests rejoin the live stream at the next keyframe, and checks at the "end of the file" get a valid tail so the player starts at once.
+- **Only your TV can watch.** The link has a random token that changes every session, and the server refuses connections from any address but the TV's. The stream itself is plain HTTP (TVs don't support anything better), so someone able to intercept your network's traffic could still see it.
 - **No backlog.** A slow viewer skips ahead to the next keyframe instead of falling further behind.
 
 Code layout:
@@ -150,6 +151,7 @@ Code layout:
 - **No TV found:** make sure the TV is on, isn't in a cast or screen-mirroring input mode, and is on the same network. If TVMirror says macOS is blocking it, turn on TVMirror in System Settings › Privacy & Security › Local Network. Some TVs don't answer the search while they're playing something, and some networks (guest Wi-Fi, some mesh systems) block it: click **+** and add the TV by its IP address. TVMirror remembers TVs it has used.
 - **TV found but stays black, or says the format isn't supported:** turn on **Compatibility mode** (Quality section, or `--compat` in the CLI).
 - **Black picture or no capture:** check Screen Recording permission, then reopen the app.
+- **"Refused a connection from … it isn't the TV" in the log:** something other than the TV asked for the stream. If that address is the TV's too (one that uses Wi-Fi and Ethernet at once), turn one of them off.
 - **Stutters:** choose a lower quality or 720p, or turn off Low latency.
 - The log (the ☰ button in the window) shows what the TV is requesting.
 

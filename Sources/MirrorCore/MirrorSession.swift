@@ -155,6 +155,8 @@ public final class MirrorSession: @unchecked Sendable {
                 self?.everConnected = true
             }
             server.hlsEnabled = renderer.isCast
+            // Without a TV (testing), anyone who has the link may watch.
+            if tellTV { server.allowedHosts = Self.addresses(of: renderer) }
             try await server.start(preferredPort: o.port)
             try checkNotStopped()
             if o.lowLatency {
@@ -169,10 +171,11 @@ public final class MirrorSession: @unchecked Sendable {
             startAudioClock()
             try checkNotStopped()           // stop() may have run just before the clocks started
 
-            let path = renderer.isCast ? StreamServer.playlistPath : StreamServer.path
-            let url = URL(string: "http://\(ip):\(server.port)\(path)?s=\(Int(Date().timeIntervalSince1970))")!
+            let path = renderer.isCast ? server.playlistPath : server.path
+            let url = URL(string: "http://\(ip):\(server.port)\(path)")!
             self.url = url
-            Log.write("Serving \(url.absoluteString)")
+            // The token in the link is what keeps others out: don't put it in the log.
+            Log.write("Serving " + (tellTV ? url.absoluteString.replacingOccurrences(of: server.token, with: "…") : url.absoluteString))
             self.renderer = renderer
             guard tellTV else { return }
             try await playOnTV(renderer, url: url)
@@ -198,6 +201,7 @@ public final class MirrorSession: @unchecked Sendable {
                 let found = await Discovery.find(timeout: 3, alsoTry: [tv.location.absoluteString, tv.host])
                 guard let again = Discovery.sameDevice(as: tv, in: found) else { break }
                 tv = again
+                server.allowedHosts = Self.addresses(of: tv)
                 Log.write("Found \(tv.name) again at \(tv.location.host ?? "?"):\(tv.location.port ?? 0)")
             }
             try checkNotStopped()
@@ -309,6 +313,11 @@ public final class MirrorSession: @unchecked Sendable {
         _cast.exchange(nil)?.close()
         control = nil
         if let a = _activity.exchange(nil) { ProcessInfo.processInfo.endActivity(a) }
+    }
+
+    /// Where the TV's requests for the stream can come from.
+    static func addresses(of tv: Renderer) -> Set<String> {
+        Set([tv.location.host, tv.controlURL.host].compactMap { $0 }.map(StreamServer.plainAddress))
     }
 
     public func stats() -> MirrorStats {
