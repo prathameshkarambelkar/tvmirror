@@ -31,14 +31,17 @@ final class AppModel: ObservableObject {
     @Published var tvs: [Renderer] = []
     @Published var selectedTV: String? {
         didSet {
-            defaults.set(tvName(selectedTV), forKey: "tv")
-            defaults.set(selectedTV, forKey: "tvID")
+            // Keep the saved choice when nothing is selected because that TV is off.
+            guard let tv = currentTV else { return }
+            defaults.set(tv.name, forKey: "tv")
+            defaults.set(tv.id, forKey: "tvID")
+            defaults.set(tv.udn, forKey: "tvUDN")
         }
     }
     @Published var searching = false
     /// macOS is blocking network discovery for this app (Local Network permission off).
     @Published var localNetworkBlocked = false
-    /// Devices that only support Chromecast (found, but TVMirror can't use them).
+    /// Devices that only support AirPlay (found, but TVMirror can't use them).
     @Published var airPlayOnlyDevices: [String] = []
     @Published var addingTV = false
     @Published var addTVError: String?
@@ -113,8 +116,6 @@ final class AppModel: ObservableObject {
     }
     var canStart: Bool { phase == .idle && currentTV != nil && currentSource != nil }
 
-    private func tvName(_ id: String?) -> String? { tvs.first { $0.id == id }?.name }
-
     /// The TV's name, plus how it's reached when the same TV is listed twice (DLNA and
     /// Google Cast), and its address when two TVs share a name ("Smart TV" is common).
     func label(for tv: Renderer) -> String {
@@ -183,13 +184,18 @@ final class AppModel: ObservableObject {
         airPlayOnlyDevices = Discovery.airPlayOnlyDevices
         tvs = found
         searching = false
+        let savedName = defaults.string(forKey: "tv")
         if selectedTV == nil || !found.contains(where: { $0.id == selectedTV }) {
-            let id = defaults.string(forKey: "tvID"), name = defaults.string(forKey: "tv")
-            selectedTV = (found.first { $0.id == id } ?? found.first { $0.name == name } ?? found.first)?.id
+            // If the TV used last isn't there, select none: picking another one here could put
+            // the screen on the wrong TV.
+            selectedTV = savedName == nil ? found.first?.id
+                : Discovery.remembered(id: defaults.string(forKey: "tvID"), udn: defaults.string(forKey: "tvUDN"),
+                                       name: savedName, in: found)?.id
         }
         if phase == .idle {
             status = localNetworkBlocked ? "TVMirror isn't allowed to search the network."
-                : found.isEmpty ? "No TV found. Make sure it's on and on the same Wi-Fi." : "Ready"
+                : found.isEmpty ? "No TV found. Make sure it's on and on the same Wi-Fi."
+                : selectedTV == nil ? "\(savedName ?? "Your TV") wasn't found. Turn it on, or choose another TV." : "Ready"
         }
     }
 

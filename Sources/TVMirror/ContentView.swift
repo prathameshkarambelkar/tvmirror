@@ -32,6 +32,7 @@ struct ContentView: View {
             HStack {
                 Picker("TV", selection: $model.selectedTV) {
                     if model.tvs.isEmpty { Text(model.searching ? "Searching…" : "No TV found").tag(String?.none) }
+                    else if model.selectedTV == nil { Text("Choose a TV").tag(String?.none) }
                     ForEach(model.tvs) { tv in Text(model.label(for: tv)).tag(Optional(tv.id)) }
                 }
                 Button {
