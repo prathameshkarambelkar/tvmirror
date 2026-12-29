@@ -13,6 +13,9 @@ public struct Renderer: Identifiable, Hashable, Sendable, Codable {
     public var connectionManagerURL: URL?
     public var manufacturer: String = ""
     public var model: String = ""
+    /// The device's own permanent identity (UPnP UDN, or the Cast device id), when it says.
+    /// Names aren't unique ("Smart TV"), and addresses and ports change.
+    public var udn: String?
 
     public var id: String { controlURL.absoluteString }
     public var host: String { location.host ?? "?" }
@@ -57,6 +60,11 @@ public enum Discovery {
     /// Find renderers. `alsoTry` are description URLs or hosts remembered from before
     /// (a TV that doesn't answer multicast, or one added by IP).
     public static func find(timeout: TimeInterval = 3, alsoTry: [String] = []) async -> [Renderer] {
+        await find(timeout: timeout, alsoTry: alsoTry, scanMissing: sweepSubnet)
+    }
+
+    /// `scanMissing`: also scan the ports of the last remembered address if it didn't turn up.
+    private static func find(timeout: TimeInterval, alsoTry: [String], scanMissing: Bool) async -> [Renderer] {
         async let castFound = findCast(timeout: timeout, alsoTry: alsoTry)
         async let airPlay = Bonjour.browse("_airplay._tcp", timeout: min(timeout, 2.5))
         // Without multicast (iOS), also look for TVs on their usual HTTP ports.
@@ -80,12 +88,11 @@ public enum Discovery {
             for await r in group { if let r { found.append(r) } }
         }
         found += await byPort
-        // Remembered TVs (by IP) that didn't turn up: their port may have changed, so look
-        // at all of that address's ports.
-        if sweepSubnet {
-            let seenHosts = Set(found.map(\.host))
-            let missing = Set(alsoTry.filter { URL(string: $0)?.scheme == nil }.compactMap(hostOnly)).subtracting(seenHosts)
-            for host in missing { if let r = await probe(host: host) { found.append(r) } }
+        // The TV used last (by IP) didn't turn up: its port may have changed, so look at all of
+        // that address's ports. Only that one: a TV that's off takes over ten seconds to scan.
+        if scanMissing, let host = alsoTry.last(where: { URL(string: $0)?.scheme == nil }).flatMap(hostOnly),
+           !found.contains(where: { $0.host == host }), let r = await scanPorts(host: host) {
+            found.append(r)
         }
         found += await castFound
         var seen = Set<String>()
@@ -107,6 +114,7 @@ public enum Discovery {
         var out = await Bonjour.browse("_googlecast._tcp", timeout: min(timeout, 2.5)).map { s -> Renderer in
             var r = castRenderer(host: s.host, port: s.port, name: s.txt["fn"] ?? s.name)
             r.model = s.txt["md"] ?? ""
+            r.udn = s.txt["id"]
             return r
         }
         let have = Set(out.map(\.id))
@@ -152,10 +160,37 @@ public enum Discovery {
 
     /// Look for a TV at one address (for "Add TV by IP"): DLNA first, then Google Cast.
     public static func probe(host: String) async -> Renderer? {
-        if let r = await find(timeout: 2.5, alsoTry: [host]).first(where: { $0.host == host && !$0.isCast }) { return r }
+        // scanMissing off: the ports are scanned below, after Cast has had its turn.
+        if let r = await find(timeout: 2.5, alsoTry: [host], scanMissing: false).first(where: { $0.host == host && !$0.isCast }) { return r }
         if await CastControl.probe(host: host) { return castRenderer(host: host, port: 8009, name: "Cast device at \(host)") }
-        // TVs that ignore direct searches: look for their description page, on the usual
-        // ports first, then the range TVs pick a port from.
+        return await scanPorts(host: host)
+    }
+
+    /// The TV in `found` that is the same device as `tv`, which stopped answering where it was.
+    /// Never matches on the name alone: that could put the screen on someone else's TV.
+    public static func sameDevice(as tv: Renderer, in found: [Renderer]) -> Renderer? {
+        let others = found.filter { $0.isCast == tv.isCast && $0.id != tv.id }
+        if let udn = tv.udn, let r = others.first(where: { $0.udn == udn }) { return r }
+        // Same address and name, unless both say who they are and it's a different device.
+        return others.first { $0.host == tv.host && $0.name == tv.name && ($0.udn == nil || tv.udn == nil) }
+    }
+
+    /// The previously chosen TV among `found`, or nil if it isn't there. `name` is only used
+    /// for choices saved before `udn` was, and only when a single TV has that name.
+    public static func remembered(id: String?, udn: String?, name: String?, in found: [Renderer]) -> Renderer? {
+        if let udn {
+            if let r = found.first(where: { $0.udn == udn }) { return r }
+            // At the same address, a device that doesn't give its identity (Cast added by IP).
+            return found.first { $0.id == id && $0.udn == nil }
+        }
+        if let r = found.first(where: { $0.id == id }) { return r }
+        let named = found.filter { $0.name == name }
+        return named.count == 1 ? named[0] : nil
+    }
+
+    /// TVs that ignore direct searches: look for their description page, on the usual ports
+    /// first, then the range TVs pick a port from.
+    private static func scanPorts(host: String) async -> Renderer? {
         if let r = await PortProbe.renderers(hosts: [host], ports: PortProbe.commonPorts, connectTimeout: 1).first { return r }
         return await PortProbe.renderers(hosts: [host], ports: widePorts, connectTimeout: 0.3).first
     }
@@ -306,6 +341,7 @@ public enum Discovery {
         let name = XML.last(before, "friendlyName") ?? XML.first(xml, "friendlyName") ?? location.host ?? "TV"
         var r = Renderer(name: XML.unescape(name), location: location, controlURL: avt.url)
         r.serviceType = avt.type
+        r.udn = (XML.last(before, "UDN") ?? XML.first(xml, "UDN")).flatMap { $0.isEmpty ? nil : $0 }
         r.connectionManagerURL = cm
         r.manufacturer = XML.unescape(XML.first(xml, "manufacturer") ?? "")
         r.model = XML.unescape(XML.first(xml, "modelName") ?? "")
