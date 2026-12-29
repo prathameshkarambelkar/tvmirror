@@ -187,7 +187,7 @@ struct ContentView: View {
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
             .tint(model.phase == .running ? .red : .accentColor)
-            .disabled(!(model.canStart || model.phase == .running))
+            .disabled(!(model.canStart || model.phase == .running || model.phase == .starting))
             .keyboardShortcut(.defaultAction)
             .padding([.horizontal, .bottom])
         }
@@ -223,7 +223,7 @@ struct ContentView: View {
     private var buttonTitle: String {
         switch model.phase {
         case .idle: "Start Mirroring"
-        case .starting: "Connecting…"
+        case .starting: "Cancel"
         case .running: "Stop Mirroring"
         case .stopping: "Stopping…"
         }

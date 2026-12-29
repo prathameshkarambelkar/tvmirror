@@ -242,7 +242,7 @@ final class AppModel: ObservableObject {
     // MARK: - Mirroring
 
     func toggle() {
-        if phase == .idle { start() } else if phase == .running { stop() }
+        if phase == .idle { start() } else if phase == .running || phase == .starting { stop() }
     }
 
     func start() {
@@ -285,7 +285,7 @@ final class AppModel: ObservableObject {
                 status = mirroringStatus
                 startStats()
             } catch {
-                guard self.session === session else { return }
+                guard self.session === session, phase == .starting else { return }   // stop() cleans up
                 self.session = nil
                 phase = .idle
                 status = error is CancellationError ? "Ready" : error.localizedDescription
