@@ -305,7 +305,7 @@ enum CastProto {
             switch key & 7 {
             case 0: guard varint() != nil else { return nil }
             case 2:
-                guard let n = varint(), n >= 0, i + n <= b.count else { return nil }
+                guard let n = varint(), n >= 0, n <= b.count - i else { return nil }
                 let s = String(decoding: b[i..<i + n], as: UTF8.self)
                 i += n
                 switch key >> 3 {
