@@ -43,18 +43,19 @@ public struct MirrorStats: Sendable {
 
 /// Capture -> H.264/AAC -> MPEG-TS -> HTTP, and the TV told to play it.
 public final class MirrorSession: @unchecked Sendable {
-    private var capture: FrameSource?
-    private var video: H264Encoder?
+    // Used from several threads (start, stop, the clocks, the app's timer): hence @Atomic.
+    @Atomic private var capture: FrameSource?
+    @Atomic private var video: H264Encoder?
     private var aac: AACEncoder?
     private var ring: AudioRing?
     private let muxer: TSMuxer
     private let server = StreamServer()
-    private var control: RendererControl?
-    private var cast: CastControl?
+    @Atomic private var control: RendererControl?
+    @Atomic private var cast: CastControl?
 
     private let muxQueue = DispatchQueue(label: "tvmirror.mux", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "tvmirror.video", qos: .userInteractive)
-    private var videoTimer: DispatchSourceTimer?
+    @Atomic private var videoTimer: DispatchSourceTimer?
     private var audioThread: Thread?
     private let running = Atomic(false)
     private let stopped = Atomic(false)
@@ -65,17 +66,25 @@ public final class MirrorSession: @unchecked Sendable {
     private var statsAt = DispatchTime.now()
     private var statsBytes: Int64 = 0
     private var statsFrames = 0
-    private var lastViewerAt = DispatchTime.now()
+    @Atomic private var lastViewerAt = DispatchTime.now()
 
-    public private(set) var url: URL?
+    @Atomic private var currentURL: URL?
+    @Atomic private var currentRenderer: Renderer?
+    public private(set) var url: URL? {
+        get { currentURL }
+        set { currentURL = newValue }
+    }
     /// The TV being played to. Can differ from the one passed to `start` if the TV
     /// restarted and had to be found again.
-    public private(set) var renderer: Renderer?
+    public private(set) var renderer: Renderer? {
+        get { currentRenderer }
+        set { currentRenderer = newValue }
+    }
     public var onError: ((Error) -> Void)?
 
-    private var everConnected = false
+    @Atomic private var everConnected = false
     /// Keeps macOS from napping the app (and the Mac from sleeping) while mirroring.
-    private var activity: NSObjectProtocol?
+    @Atomic private var activity: NSObjectProtocol?
 
     public init(lowLatency: Bool = true, compatibility: Bool = false) {
         muxer = TSMuxer(ptsDelayMs: compatibility ? 300 : lowLatency ? 50 : 150)
@@ -158,6 +167,7 @@ public final class MirrorSession: @unchecked Sendable {
             running.value = true
             startVideoClock(fps: o.fps)
             startAudioClock()
+            try checkNotStopped()           // stop() may have run just before the clocks started
 
             let path = renderer.isCast ? StreamServer.playlistPath : StreamServer.path
             let url = URL(string: "http://\(ip):\(server.port)\(path)?s=\(Int(Date().timeIntervalSince1970))")!
@@ -186,24 +196,29 @@ public final class MirrorSession: @unchecked Sendable {
                 try checkNotStopped()
                 Log.write("\(tv.name): \(failure) Searching for it again")
                 let found = await Discovery.find(timeout: 3, alsoTry: [tv.location.absoluteString, tv.host])
-                guard let again = found.first(where: { $0.name == tv.name && $0.id != tv.id })
-                        ?? found.first(where: { $0.host == tv.host && $0.id != tv.id }) else { break }
+                guard let again = Discovery.sameDevice(as: tv, in: found) else { break }
                 tv = again
                 Log.write("Found \(tv.name) again at \(tv.location.host ?? "?"):\(tv.location.port ?? 0)")
             }
+            try checkNotStopped()
             let control = RendererControl(tv)
+            self.control = control          // so that stop() can reach the TV while it's connecting
             let formats = await control.acceptedFormats()
             let types = RendererControl.streamTypes(forFormats: formats)
             if !formats.isEmpty {
                 let ts = formats.contains { f in RendererControl.transportStreamTypes.contains { f.lowercased().contains($0) } }
                 Log.write("\(tv.name) lists \(formats.count) formats\(ts ? "" : ", none of them MPEG-TS; trying anyway")")
             }
-            let result = await control.play(url, title: "Mac screen", types: types) { [server] mime in
+            let result = await control.play(url, title: "Mac screen", types: types,
+                                            isCancelled: { [stopped] in stopped.value }) { [server] mime in
                 server.contentType = mime
+            }
+            if stopped.value {
+                await control.stop()        // it may have started after stop() told it to stop
+                throw CancellationError()
             }
             switch result {
             case .playing(let mime):
-                self.control = control
                 renderer = tv
                 Log.write("Playing on \(tv.name) as \(mime)")
                 return
@@ -226,13 +241,18 @@ public final class MirrorSession: @unchecked Sendable {
         }
         let c = cast ?? CastControl(host: tv.host, port: UInt16(tv.controlURL.port ?? 8009))
         c.onEnded = { why in Log.write("\(tv.name): \(why)") }
-        if let why = await c.play(url, title: "Mac screen") {
+        cast = c                            // so that stop() can reach the TV while it's connecting
+        let failure = await c.play(url, title: "Mac screen")
+        if stopped.value {
+            await c.stop()
+            throw CancellationError()
+        }
+        if let why = failure {
             c.close()
             cast = nil
             throw MirrorError.make("\(tv.name): \(why) Make sure the TV is on and on the same network. "
                                       + "If it has a DLNA entry in the list too, try that instead.")
         }
-        cast = c
         renderer = tv
         Log.write("Playing on \(tv.name) over Google Cast")
     }
@@ -280,13 +300,15 @@ public final class MirrorSession: @unchecked Sendable {
     /// Release everything that was started, however far `start` got. Safe to call twice.
     private func teardown() async {
         running.value = false
-        videoTimer?.cancel(); videoTimer = nil
-        await capture?.stop()
+        // Take each one out before ending it: start() and stop() can both get here at once.
+        // The clocks hold their own references, so nothing is freed while they finish.
+        _videoTimer.exchange(nil)?.cancel()
+        await _capture.exchange(nil)?.stop()
         server.stop()
-        video?.invalidate()
-        cast?.close()
-        if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
-        capture = nil; video = nil; aac = nil; control = nil; cast = nil
+        _video.exchange(nil)?.invalidate()
+        _cast.exchange(nil)?.close()
+        control = nil
+        if let a = _activity.exchange(nil) { ProcessInfo.processInfo.endActivity(a) }
     }
 
     public func stats() -> MirrorStats {
@@ -331,12 +353,13 @@ public final class MirrorSession: @unchecked Sendable {
     /// repeats its last frame, so the TV never waits.
     private func startVideoClock(fps: Int) {
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: videoQueue)
-        t.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps), leeway: .milliseconds(1))
+        t.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / max(1, fps)), leeway: .milliseconds(1))
+        let capture = self.capture, video = self.video, placeholder = self.placeholder
         t.setEventHandler { [weak self] in
             // Until the first picture arrives (e.g. a minimized window), send black so the TV keeps playing.
             guard let self, self.running.value,
-                  let pb = self.capture?.latestFrame() ?? self.placeholder else { return }
-            self.video?.encode(pb, pts90k: self.ticks90k(DispatchTime.now().uptimeNanoseconds))
+                  let pb = capture?.latestFrame() ?? placeholder else { return }
+            video?.encode(pb, pts90k: self.ticks90k(DispatchTime.now().uptimeNanoseconds))
             self.framesEncoded.value += 1
         }
         t.resume()
@@ -351,6 +374,9 @@ public final class MirrorSession: @unchecked Sendable {
         let ticksPerFrame = UInt64(frame) * 90_000 / UInt64(AACEncoder.sampleRate)
         let primingTicks: UInt64 = 2112 * 90_000 / UInt64(AACEncoder.sampleRate)   // AAC encoder delay
         let start = t0
+        guard let aac else { return }
+        let ring = self.ring
+        ring?.dropBacklog()     // sound captured while everything was starting up would play late
         let thread = Thread { [weak self] in
             let buf = UnsafeMutablePointer<Float>.allocate(capacity: frame * 2)
             defer { buf.deallocate() }
@@ -360,9 +386,9 @@ public final class MirrorSession: @unchecked Sendable {
                 let now = DispatchTime.now().uptimeNanoseconds
                 if due > now { usleep(useconds_t((due - now) / 1000)) }
                 n += 1
-                if let ring = self.ring { ring.read(into: buf, frames: frame) }
+                if let ring { ring.read(into: buf, frames: frame) }
                 else { buf.update(repeating: 0, count: frame * 2) }
-                guard let aac = self.aac, let packet = aac.encode(buf) else { continue }
+                guard let packet = aac.encode(buf) else { continue }
                 let pts = emitted * ticksPerFrame
                 emitted += 1
                 guard pts >= primingTicks else { continue }
@@ -379,11 +405,24 @@ public final class MirrorSession: @unchecked Sendable {
     }
 }
 
-/// Tiny lock-protected value.
+/// Tiny lock-protected value, also usable as `@Atomic var`.
+@propertyWrapper
 final class Atomic<T>: @unchecked Sendable {
     private var v: T
     private let lock = NSLock()
     init(_ v: T) { self.v = v }
+    convenience init(wrappedValue: T) { self.init(wrappedValue) }
+    var wrappedValue: T {
+        get { value }
+        set { value = newValue }
+    }
+    /// Set a new value and return the old one, in one step.
+    func exchange(_ new: T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        let old = v
+        v = new
+        return old
+    }
     var value: T {
         get { lock.lock(); defer { lock.unlock() }; return v }
         set { lock.lock(); v = newValue; lock.unlock() }

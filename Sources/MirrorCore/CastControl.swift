@@ -20,8 +20,8 @@ public final class CastControl: @unchecked Sendable {
     private var requestID = 0
     private var waiting: [Int: CheckedContinuation<[String: Any]?, Never>] = [:]
     private var heartbeat: DispatchSourceTimer?
-    private var transportID: String?
-    private var sessionID: String?
+    @Atomic private var transportID: String?
+    @Atomic private var sessionID: String?
     private var connected = false
 
     /// The TV's player went idle with an error, or our app was closed on the TV.
