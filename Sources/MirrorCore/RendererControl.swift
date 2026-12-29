@@ -114,8 +114,9 @@ public struct RendererControl: Sendable {
     /// Point the TV at `media` and start playback, trying the ways TVs differ on: the
     /// stream's MIME type, with and without metadata, and a busy player that needs a Stop.
     /// `useType` is called before each try so the server can answer with that type.
+    /// Once `isCancelled` says so, the TV isn't told anything more.
     public func play(_ media: URL, title: String, types: [String] = ["video/mpeg"],
-                     useType: @Sendable (String) -> Void = { _ in }) async -> PlayResult {
+                     isCancelled: @Sendable () -> Bool = { false }, useType: @Sendable (String) -> Void = { _ in }) async -> PlayResult {
         await call("Stop", timeout: 4)
         var attempts: [(mime: String, metadata: Bool)] = []
         if let first = types.first { attempts += [(first, true), (first, false)] }
@@ -125,6 +126,7 @@ public struct RendererControl: Sendable {
         var stoppedForBusy = false
         var i = 0
         while i < attempts.count {
+            if isCancelled() { return .failed("Cancelled.") }
             let (mime, withMeta) = attempts[i]
             useType(mime)
             let set = await soap("SetAVTransportURI", "<InstanceID>0</InstanceID>"
@@ -149,6 +151,7 @@ public struct RendererControl: Sendable {
             }
             // Accepted. Some TVs need a moment before Play is allowed.
             for attempt in 0..<3 {
+                if isCancelled() { return .failed("Cancelled.") }
                 let p = await soap("Play", "<InstanceID>0</InstanceID><Speed>1</Speed>", timeout: 20)
                 if p.ok { return .playing(mime: mime) }
                 lastProblem = p.problem

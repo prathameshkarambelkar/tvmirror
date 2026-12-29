@@ -32,6 +32,7 @@ struct ContentView: View {
             HStack {
                 Picker("TV", selection: $model.selectedTV) {
                     if model.tvs.isEmpty { Text(model.searching ? "Searching…" : "No TV found").tag(String?.none) }
+                    else if model.selectedTV == nil { Text("Choose a TV").tag(String?.none) }
                     ForEach(model.tvs) { tv in Text(model.label(for: tv)).tag(Optional(tv.id)) }
                 }
                 Button {
@@ -186,7 +187,7 @@ struct ContentView: View {
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
             .tint(model.phase == .running ? .red : .accentColor)
-            .disabled(!(model.canStart || model.phase == .running))
+            .disabled(!(model.canStart || model.phase == .running || model.phase == .starting))
             .keyboardShortcut(.defaultAction)
             .padding([.horizontal, .bottom])
         }
@@ -222,7 +223,7 @@ struct ContentView: View {
     private var buttonTitle: String {
         switch model.phase {
         case .idle: "Start Mirroring"
-        case .starting: "Connecting…"
+        case .starting: "Cancel"
         case .running: "Stop Mirroring"
         case .stopping: "Stopping…"
         }

@@ -125,7 +125,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var windowSize: CGSize = .zero     // window mode: to keep the picture centred or cropped
     private var recovering = false
     private var streamDied = false
-    private var stopped = false
+    private let stopped = Atomic(false)
 
     /// Capture can't continue (window closed for good, display unplugged, permission revoked).
     public var onError: ((Error) -> Void)?
@@ -188,16 +188,35 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
         let s = try makeStream(filter)
         try await s.startCapture()
-        stream = s
+        guard adopt(s) else {
+            try? await s.stopCapture()
+            throw CancellationError()
+        }
         startWatchdog()
     }
 
     public func stop() async {
-        stopped = true
-        watchdog?.cancel(); watchdog = nil
-        try? await stream?.stopCapture()
-        stream = nil
+        let s = endCapture()
+        try? await s?.stopCapture()
         clearFrame()
+    }
+
+    /// Make `s` the current stream, unless we were stopped while it was starting (then the
+    /// caller must stop it, or the screen would go on being captured).
+    private func adopt(_ s: SCStream) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !stopped.value else { return false }
+        stream = s
+        return true
+    }
+
+    /// Mark as stopped, end the watchdog, and hand over the stream for stopping.
+    private func endCapture() -> SCStream? {
+        lock.lock(); defer { lock.unlock() }
+        stopped.value = true
+        watchdog?.cancel(); watchdog = nil
+        defer { stream = nil }
+        return stream
     }
 
     private func clearFrame() { lock.lock(); latest = nil; gotFrame = false; lock.unlock() }
@@ -231,11 +250,12 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         t.schedule(deadline: .now() + 1, repeating: 1)
         t.setEventHandler { [weak self] in self?.check() }
         t.resume()
-        watchdog = t
+        lock.lock(); defer { lock.unlock() }
+        if stopped.value { t.cancel() } else { watchdog = t }
     }
 
     private func check() {
-        guard !stopped, !recovering else { return }
+        guard !stopped.value, !recovering else { return }
         switch kind {
         case .display(let id):
             guard fill else { return }
@@ -323,6 +343,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 if at != bt { return !at }
                 return a.frame.width * a.frame.height < b.frame.width * b.frame.height
             })
+        guard !stopped.value else { return }
         guard let next else {
             let firstTime = watchQueue.sync { () -> Bool in defer { hidden = true }; return !hidden }
             if firstTime { Log.write("The window is minimized or closed; the TV keeps the last picture") }
@@ -338,7 +359,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             if died || stream == nil {
                 let s = try makeStream(filter)
                 try await s.startCapture()
-                stream = s
+                guard adopt(s) else { try? await s.stopCapture(); return }
             } else {
                 try await stream?.updateContentFilter(filter)
                 try await stream?.updateConfiguration(config)
@@ -395,7 +416,13 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     public func stream(_ s: SCStream, didStopWithError error: Error) {
-        guard !stopped, s === stream else { return }
+        guard !stopped.value, s === stream else { return }
+        if Self.isUserStop(error) {
+            // "Stop Sharing" in the menu bar means stop, not look for another window to show.
+            _ = endCapture()
+            onError?(Self.error("Screen sharing was stopped in macOS."))
+            return
+        }
         if case .window = kind {
             // Often just the window closing: the watchdog looks for a replacement.
             Log.write("Window capture stopped (\(error.localizedDescription)); looking for the app's window")
@@ -403,6 +430,11 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             return
         }
         onError?(error)
+    }
+
+    /// The user ended the capture from macOS itself (the screen-sharing menu bar item).
+    static func isUserStop(_ error: Error) -> Bool {
+        (error as? SCStreamError)?.code == .userStopped
     }
 
     private func pushAudio(_ sb: CMSampleBuffer) {

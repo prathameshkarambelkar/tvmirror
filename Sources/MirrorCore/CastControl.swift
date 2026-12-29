@@ -20,8 +20,8 @@ public final class CastControl: @unchecked Sendable {
     private var requestID = 0
     private var waiting: [Int: CheckedContinuation<[String: Any]?, Never>] = [:]
     private var heartbeat: DispatchSourceTimer?
-    private var transportID: String?
-    private var sessionID: String?
+    @Atomic private var transportID: String?
+    @Atomic private var sessionID: String?
     private var connected = false
 
     /// The TV's player went idle with an error, or our app was closed on the TV.
@@ -305,7 +305,7 @@ enum CastProto {
             switch key & 7 {
             case 0: guard varint() != nil else { return nil }
             case 2:
-                guard let n = varint(), n >= 0, i + n <= b.count else { return nil }
+                guard let n = varint(), n >= 0, n <= b.count - i else { return nil }
                 let s = String(decoding: b[i..<i + n], as: UTF8.self)
                 i += n
                 switch key >> 3 {

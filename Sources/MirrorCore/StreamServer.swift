@@ -8,16 +8,39 @@ import Network
 /// up, and never return. So the stream is presented as a huge seekable file
 /// (Content-Length + byte ranges). Every request just joins the live stream at
 /// the next keyframe; "end of file" probes get harmless null packets.
+///
+/// The stream shows someone's screen, so it isn't open to the whole network: every path
+/// starts with a random token that only the TV is told, and once `allowedHosts` is set,
+/// connections from other addresses are closed straight away.
 public final class StreamServer: @unchecked Sendable {
-    public static let path = "/stream.ts"
-    public static let playlistPath = "/live.m3u8"
+    /// Random for every session (128 bits, hex).
+    public let token = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
+    public var path: String { "/\(token)/stream.ts" }
+    public var playlistPath: String { "/\(token)/live.m3u8" }
     static let fakeSize: Int64 = 50 * 1024 * 1024 * 1024
     /// Drop to the next keyframe rather than let a slow client build up delay.
     static let maxQueuedBytes = 1_500_000
+    /// Open connections allowed at once. TVs use a handful.
+    static let maxConnections = 32
+    /// How long a client may take to send its request, and to fetch a playlist or segment.
+    static let requestTimeout = 10.0, responseTimeout = 60.0
 
     private let queue = DispatchQueue(label: "tvmirror.server", qos: .userInteractive)
     private var listener: NWListener?
+    /// Every open connection, including ones that haven't sent a request yet.
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// The connections that are being sent the endless stream.
     private var clients: [ObjectIdentifier: Client] = [:]
+    /// The connections that have sent a complete request.
+    private var requested: Set<ObjectIdentifier> = []
+    private var _allowedHosts: Set<String>?
+    private var refusedHosts: Set<String> = []
+
+    /// Addresses that may connect (the TV's). nil: anyone who knows the token.
+    public var allowedHosts: Set<String>? {
+        get { queue.sync { _allowedHosts } }
+        set { queue.sync { _allowedHosts = newValue } }
+    }
 
     /// Called (on the server queue) when a viewer joins and needs a keyframe.
     public var onViewerJoined: (() -> Void)?
@@ -51,8 +74,12 @@ public final class StreamServer: @unchecked Sendable {
     final class Client {
         let conn: NWConnection
         var waitingForKeyframe = true
+        /// Too much is queued: gets nothing until it has caught up, then a fresh keyframe.
+        var behind = false
         var queued = 0
-        init(_ c: NWConnection) { conn = c }
+        /// Bytes still owed for the range it asked for.
+        var remaining: Int64
+        init(_ c: NWConnection, remaining: Int64) { conn = c; self.remaining = remaining }
     }
 
     public init() {}
@@ -99,8 +126,10 @@ public final class StreamServer: @unchecked Sendable {
         queue.sync {
             padTimer?.cancel(); padTimer = nil
             segments.removeAll(); building = Data(); buildingStart = nil
-            for c in clients.values { c.conn.cancel() }
             clients.removeAll()
+            for c in connections.values { c.cancel() }
+            connections.removeAll()
+            requested.removeAll()
             listener?.cancel(); listener = nil
         }
     }
@@ -159,21 +188,36 @@ public final class StreamServer: @unchecked Sendable {
         bytesBroadcast += Int64(data.count)
         padBytes += Int64(data.count)
         for (id, c) in clients {
+            if c.behind { continue }
             if c.waitingForKeyframe {
                 guard keyframe, !isPadding else { continue }
                 c.waitingForKeyframe = false
             }
             if c.queued > Self.maxQueuedBytes {
                 Log.debug("viewer is behind; skipping to the next keyframe")
+                c.behind = true
                 c.waitingForKeyframe = true
-                onViewerJoined?()
                 continue
             }
-            c.queued += data.count
-            c.conn.send(content: data, completion: .contentProcessed { [weak self] err in
+            let chunk = Int64(data.count) > c.remaining ? data.prefix(Int(c.remaining)) : data
+            c.remaining -= Int64(chunk.count)
+            let last = c.remaining == 0
+            if last {                           // sent all it asked for: close once it's delivered
+                clients[id] = nil
+                close(c.conn, after: Self.responseTimeout)
+            }
+            c.queued += chunk.count
+            c.conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
                 guard let self else { return }
-                c.queued -= data.count
-                if err != nil { self.drop(id) }
+                c.queued -= chunk.count
+                if last { c.conn.cancel(); return }
+                if err != nil { self.drop(id); return }
+                // Ask for the keyframe only now that it can be sent. Asking while the client is
+                // stuck would turn every frame into a keyframe for as long as it stays stuck.
+                if c.behind, c.queued <= Self.maxQueuedBytes / 2 {
+                    c.behind = false
+                    self.onViewerJoined?()
+                }
             })
         }
     }
@@ -209,17 +253,47 @@ public final class StreamServer: @unchecked Sendable {
         send(d, keyframe: false, isPadding: true)
     }
 
+    /// Forget a connection that failed or closed.
     private func drop(_ id: ObjectIdentifier) {
-        guard let c = clients.removeValue(forKey: id) else { return }
-        c.conn.cancel()
+        connections.removeValue(forKey: id)?.cancel()
+        requested.remove(id)
+        guard clients.removeValue(forKey: id) != nil else { return }
         Log.write("TV disconnected (\(clients.count) viewer\(clients.count == 1 ? "" : "s"))")
     }
 
     // MARK: - HTTP
 
     private func accept(_ conn: NWConnection) {
+        let host = endpointHost(conn)
+        if let allowed = _allowedHosts, !allowed.contains(host) {
+            if refusedHosts.count < 20, refusedHosts.insert(host).inserted {
+                Log.write("Refused a connection from \(host): it isn't the TV")
+            }
+            conn.cancel()
+            return
+        }
+        guard connections.count < Self.maxConnections else { conn.cancel(); return }
+        let id = ObjectIdentifier(conn)
+        connections[id] = conn
+        conn.stateUpdateHandler = { [weak self] st in
+            switch st {
+            case .failed, .cancelled: self?.drop(id)
+            default: break
+            }
+        }
         conn.start(queue: queue)
         readRequest(conn, buffer: Data())
+        close(conn, after: Self.requestTimeout) { [weak self] in self?.requested.contains(id) == false }
+    }
+
+    /// Close `conn` after a while if it isn't being sent the endless stream (and `condition`
+    /// holds), so idle or stuck connections can't use up the limit.
+    private func close(_ conn: NWConnection, after seconds: Double, if condition: @escaping () -> Bool = { true }) {
+        let id = ObjectIdentifier(conn)
+        queue.asyncAfter(deadline: .now() + seconds) { [weak self, weak conn] in
+            guard let self, let conn, self.connections[id] === conn, self.clients[id] == nil, condition() else { return }
+            conn.cancel()
+        }
     }
 
     private func readRequest(_ conn: NWConnection, buffer: Data) {
@@ -228,6 +302,7 @@ public final class StreamServer: @unchecked Sendable {
             var buf = buffer
             if let data { buf.append(data) }
             if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
+                self.requested.insert(ObjectIdentifier(conn))
                 self.handle(conn, head: String(decoding: buf[..<end.lowerBound], as: UTF8.self))
             } else if done || err != nil || buf.count > 16_384 {
                 conn.cancel()
@@ -248,20 +323,27 @@ public final class StreamServer: @unchecked Sendable {
                 headers[l[..<i].lowercased()] = l[l.index(after: i)...].trimmingCharacters(in: .whitespaces)
             }
         }
-        Log.debug("\(method) \(target) range=\(headers["range"] ?? "-") ua=\(headers["user-agent"] ?? "-")")
+        Log.debug("\(method) \(target.replacingOccurrences(of: token, with: "…")) range=\(headers["range"] ?? "-") ua=\(headers["user-agent"] ?? "-")")
 
-        let cors = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n"
-        if method == "OPTIONS" {
-            respond(conn, "HTTP/1.1 204 No Content\r\n\(cors)Access-Control-Allow-Methods: GET, HEAD\r\n"
-                    + "Content-Length: 0\r\nConnection: close\r\n\r\n", close: true)
+        guard target.hasPrefix("/\(token)/") else {
+            respond(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
         }
-        if target.hasPrefix(Self.playlistPath) || target.hasPrefix("/seg/"), method == "GET" || method == "HEAD" {
+
+        let cors = Self.corsHeaders(origin: headers["origin"])
+        if cors.isEmpty, let origin = headers["origin"] { Log.write("Web origin not allowed to read the stream: \(origin)") }
+        if method == "OPTIONS" {
+            respond(conn, "HTTP/1.1 204 No Content\r\n\(cors)Access-Control-Allow-Methods: GET, HEAD\r\n"
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        }
+        let segmentPath = "/\(token)/seg/"
+        if target.hasPrefix(playlistPath) || target.hasPrefix(segmentPath), method == "GET" || method == "HEAD" {
             let body: Data?, type: String
-            if target.hasPrefix(Self.playlistPath) {
+            if target.hasPrefix(playlistPath) {
                 body = Data(playlist().utf8); type = "application/vnd.apple.mpegurl"
             } else {
-                let n = Int(target.dropFirst(5).split(separator: ".").first ?? "")
+                let n = Int(target.dropFirst(segmentPath.count).split(separator: ".").first ?? "")
                 body = segments.first { $0.seq == n }?.data; type = "video/mp2t"
             }
             if !hlsJoined {
@@ -271,26 +353,28 @@ public final class StreamServer: @unchecked Sendable {
             }
             lastHLSRequest = .now()
             guard let body else {
-                respond(conn, "HTTP/1.1 404 Not Found\r\n\(cors)Content-Length: 0\r\nConnection: close\r\n\r\n", close: true)
+                respond(conn, "HTTP/1.1 404 Not Found\r\n\(cors)Content-Length: 0\r\nConnection: close\r\n\r\n")
                 return
             }
             let h = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(cors)"
                 + "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
-            respond(conn, h, body: method == "HEAD" ? Data() : body, close: true)
+            respond(conn, h, body: method == "HEAD" ? Data() : body)
             return
         }
 
-        guard target.hasPrefix(Self.path), method == "GET" || method == "HEAD" else {
-            respond(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", close: true)
+        guard target.hasPrefix(path), method == "GET" || method == "HEAD" else {
+            respond(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
         }
 
         var range: (Int64, Int64)?
-        if let r = headers["range"], r.hasPrefix("bytes=") {
-            let bounds = r.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
-            let start = Int64(bounds.first ?? "") ?? 0
-            let end = bounds.count > 1 ? Int64(bounds[1]) ?? (Self.fakeSize - 1) : Self.fakeSize - 1
-            range = (start, min(end, Self.fakeSize - 1))
+        switch Self.parseRange(headers["range"], size: Self.fakeSize) {
+        case .whole: range = nil
+        case .part(let start, let end): range = (start, end)
+        case .unsatisfiable:
+            respond(conn, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(Self.fakeSize)\r\n"
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+            return
         }
 
         var h: String
@@ -305,36 +389,66 @@ public final class StreamServer: @unchecked Sendable {
             + "contentFeatures.dlna.org: \(RendererControl.dlnaFlags)\r\n"
             + "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
 
-        if method == "HEAD" { respond(conn, h, close: true); return }
+        if method == "HEAD" { respond(conn, h); return }
 
         if let (s, e) = range, s >= Self.fakeSize - 1024 * 1024 * 1024 {
             // The player is reading the "end of the file" to find the duration.
             let n = Int(min(e - s + 1, Int64(TSMuxer.packetSize * 2000)))
             var body = Data(capacity: n)
             while body.count < n { body.append(TSMuxer.endOfFile) }
-            respond(conn, h, body: body.prefix(n), close: true)
+            respond(conn, h, body: body.prefix(n))
             return
         }
 
         conn.send(content: Data(h.utf8), completion: .contentProcessed { _ in })
-        let c = Client(conn)
+        let c = Client(conn, remaining: range.map { $0.1 - $0.0 + 1 } ?? Self.fakeSize)
         clients[ObjectIdentifier(conn)] = c
         Log.write("TV connected from \(endpointHost(conn)) (\(clients.count) viewer\(clients.count == 1 ? "" : "s"))")
-        conn.stateUpdateHandler = { [weak self] st in
-            if case .failed = st { self?.drop(ObjectIdentifier(conn)) }
-            if case .cancelled = st { self?.drop(ObjectIdentifier(conn)) }
-        }
         onViewerJoined?()
     }
 
-    private func respond(_ conn: NWConnection, _ head: String, body: Data = Data(), close: Bool) {
-        conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in
-            if close { conn.cancel() }
-        })
+    enum ByteRange: Equatable { case whole, part(Int64, Int64), unsatisfiable }
+
+    /// A `Range` header for a file of `size` bytes. One range only ("bytes=a-b", "bytes=a-" or
+    /// "bytes=-n" for the last n bytes); anything else is ignored, as HTTP allows.
+    static func parseRange(_ header: String?, size: Int64) -> ByteRange {
+        guard let header, header.lowercased().hasPrefix("bytes=") else { return .whole }
+        let parts = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return .whole }
+        // Digits only, so a number that doesn't fit is just a very big one.
+        func number(_ s: String) -> Int64? { s.isEmpty ? nil : Int64(s) ?? .max }
+        switch (number(parts[0]), number(parts[1])) {
+        case (nil, nil): return .whole
+        case (nil, let last?): return last == 0 ? .unsatisfiable : .part(max(0, size - last), size - 1)
+        case (let start?, let end):
+            if let end, end < start { return .whole }
+            return start >= size ? .unsatisfiable : .part(start, min(end ?? size - 1, size - 1))
+        }
+    }
+
+    /// Lets the Cast media player (a web page served by Google) read the stream, and no other
+    /// website. Empty for any other origin.
+    static func corsHeaders(origin: String?) -> String {
+        guard let origin, let url = URL(string: origin), url.scheme == "https", let host = url.host?.lowercased(),
+              ["gstatic.com", "google.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return "" }
+        return "Access-Control-Allow-Origin: https://\(host)\r\nVary: Origin\r\nAccess-Control-Allow-Headers: *\r\n"
+    }
+
+    /// Send a complete response, then close.
+    private func respond(_ conn: NWConnection, _ head: String, body: Data = Data()) {
+        close(conn, after: Self.responseTimeout)
+        conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in conn.cancel() })
     }
 
     private func endpointHost(_ c: NWConnection) -> String {
-        if case let .hostPort(host, _) = c.endpoint { return "\(host)" }
+        if case let .hostPort(host, _) = c.endpoint { return Self.plainAddress("\(host)") }
         return "?"
+    }
+
+    /// "::ffff:192.168.1.5%en0" → "192.168.1.5": without the interface or IPv6 wrapping.
+    static func plainAddress(_ s: String) -> String {
+        let bare = s.split(separator: "%").first.map(String.init) ?? s
+        return bare.lowercased().hasPrefix("::ffff:") && bare.contains(".") ? String(bare.dropFirst(7)) : bare
     }
 }

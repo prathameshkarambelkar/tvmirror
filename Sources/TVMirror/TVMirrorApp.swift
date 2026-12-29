@@ -30,8 +30,8 @@ struct MenuBarContent: View {
     var body: some View {
         Text(model.status)
         Divider()
-        Button(model.phase == .running ? "Stop Mirroring" : "Start Mirroring") { model.toggle() }
-            .disabled(!(model.canStart || model.phase == .running))
+        Button(model.phase == .running ? "Stop Mirroring" : model.phase == .starting ? "Cancel" : "Start Mirroring") { model.toggle() }
+            .disabled(!(model.canStart || model.phase == .running || model.phase == .starting))
         if model.phase == .running {
             Button("Send to TV Again") { model.resendToTV() }
         }
