@@ -39,8 +39,9 @@ func fail(_ msg: String) -> Never { FileHandle.standardError.write(Data((msg + "
 if flag("-h") || flag("--help") { print(usage); exit(0) }
 Log.verbose = flag("-v")
 let tvArg = value("--tv"), windowArg = value("--window"), displayArg = value("--display")
-let res = value("--res") ?? "1080p", fps = Int(value("--fps") ?? "30") ?? 30
-let mbps = Double(value("--mbps") ?? "10") ?? 10
+let res = value("--res") ?? "1080p"
+guard let fps = Int(value("--fps") ?? "30"), (1...60).contains(fps) else { fail("--fps must be a number from 1 to 60.") }
+guard let mbps = Double(value("--mbps") ?? "10"), (0.5...100).contains(mbps) else { fail("--mbps must be a number from 0.5 to 100.") }
 let noAudio = flag("--no-audio"), fit = flag("--fit"), noLL = flag("--no-low-latency")
 let noCursor = flag("--no-cursor"), list = flag("--list"), stopOnly = flag("--stop")
 let compat = flag("--compat"), cropWindow = flag("--crop")
