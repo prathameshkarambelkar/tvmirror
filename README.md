@@ -53,7 +53,7 @@ On first launch, macOS asks for two permissions:
 1. **Local Network.** Click **Allow**, so the app can find your TV.
 2. **Screen & System Audio Recording.** The app shows a 3-step guide: click **Open Settings**, drag the TVMirror icon from the guide into the list and switch it on, then click **Relaunch**.
 
-The build script signs the app with a fixed identity, so the permission survives rebuilds. If you granted permission to an older build, remove that TVMirror entry with **–** and add it again.
+The build script signs the app with a fixed identity, so the permission survives rebuilds. That identity is only the app's id, so another program on your Mac could claim it and use the same permission; if you have an Apple Developer certificate, build with `SIGN_IDENTITY="Developer ID Application: …" ./scripts/build-app.sh` instead. If you granted permission to an older build, remove that TVMirror entry with **–** and add it again.
 
 ## Using it
 

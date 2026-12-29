@@ -5,6 +5,12 @@
 #
 #   ./scripts/build-app.sh            build dist/TVMirror.app and dist/tvmirror-cli
 #   ./scripts/build-app.sh --release  also make the release DMG and zips in dist/
+#
+# That fixed requirement only checks the bundle id, so any program on the Mac that signs
+# itself with the same id could use the permission too. To avoid that, sign with a real
+# certificate (its requirement names your team, and also survives rebuilds):
+#
+#   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" ./scripts/build-app.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,9 +27,15 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/tvmirror-cli" dist/tvmirror-cli
 
-codesign --force --sign - --identifier io.github.tvmirror \
-    -r='designated => identifier "io.github.tvmirror"' "$APP"
-codesign --force --sign - dist/tvmirror-cli
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    # Hardened runtime and a timestamp: both needed for notarization.
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --identifier io.github.tvmirror "$APP"
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" dist/tvmirror-cli
+else
+    codesign --force --sign - --identifier io.github.tvmirror \
+        -r='designated => identifier "io.github.tvmirror"' "$APP"
+    codesign --force --sign - dist/tvmirror-cli
+fi
 echo "Built $APP and dist/tvmirror-cli ($(lipo -archs "$APP/Contents/MacOS/TVMirror"))"
 
 if [[ "${1:-}" == "--release" || "${1:-}" == "--zip" ]]; then
